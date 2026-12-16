@@ -1,0 +1,5 @@
+buat aplikasi pengelolaan surat bernama RavLetter dengan fitur sebagai berikut
+1. menggunakan laravel inertia
+2. bisa langsung tempel nomor surat menggunakan templating ke surat yang diupload, jika didalam surat terdapat karakter {no_surat} maka akan diubah ke nomor surat yang di generate
+3. nomor surat di generate otomatis berdasarkan jenis surat dan tahun
+4. jenis surat ada dua, PK-01-01/{XXX}tahun untuk surat dinas, dan PK-01-02/{XXX}tahun untuk integrasi warga binaan (karakter XXX adalah nomor surat

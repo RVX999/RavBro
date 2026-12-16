@@ -4,6 +4,15 @@ import path from "node:path";
 const MAX_FILE_BYTES = 350_000;
 const IGNORE = new Set(["node_modules", ".git", ".next", ".ravbro-backups", "vendor", "dist", "build"]);
 
+export type WorkspaceNode = {
+  name: string;
+  path: string;
+  type: "file" | "directory";
+  children?: WorkspaceNode[];
+};
+
+export class UnsupportedWorkspaceFileError extends Error {}
+
 export function workspaceRoot() {
   const configured = process.env.RAVBRO_WORKSPACE?.trim();
   if (!configured) throw new Error("Workspace not configured. Set RAVBRO_WORKSPACE in .env.local.");
@@ -34,14 +43,14 @@ export async function assertNoSymlinkEscape(target: string, root: string) {
   }
 }
 
-export async function listTree(dir = "", depth = 0): Promise<any[]> {
+export async function listTree(dir = "", depth = 0): Promise<WorkspaceNode[]> {
   if (depth > 8) return [];
   const { root, target } = dir ? safePath(dir) : { root: workspaceRoot(), target: workspaceRoot() };
   await assertNoSymlinkEscape(target, root);
   const entries = await fs.readdir(target, { withFileTypes: true });
-  const result = [];
+  const result: WorkspaceNode[] = [];
   for (const entry of entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))) {
-    if (IGNORE.has(entry.name) || entry.name.startsWith(".")) continue;
+    if (IGNORE.has(entry.name) || (entry.name.startsWith(".") && entry.name !== ".env.example")) continue;
     const rel = dir ? `${dir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) result.push({ name: entry.name, path: rel, type: "directory", children: await listTree(rel, depth + 1) });
     else result.push({ name: entry.name, path: rel, type: "file" });
@@ -53,9 +62,13 @@ export async function readTextFile(relativePath: string) {
   const { root, target } = safePath(relativePath);
   await assertNoSymlinkEscape(target, root);
   const stat = await fs.stat(target);
-  if (!stat.isFile() || stat.size > MAX_FILE_BYTES) throw new Error("File is not a supported text file or exceeds 350 KB.");
+  if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
+    throw new UnsupportedWorkspaceFileError("File is not a supported text file or exceeds 350 KB.");
+  }
   const buffer = await fs.readFile(target);
-  if (buffer.includes(0)) throw new Error("Binary files cannot be opened in this editor.");
+  if (buffer.includes(0)) {
+    throw new UnsupportedWorkspaceFileError("Binary files cannot be opened in this editor.");
+  }
   return buffer.toString("utf8");
 }
 

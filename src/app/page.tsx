@@ -1,167 +1,1118 @@
 "use client";
 
 import Editor from "@monaco-editor/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  Bot, ChevronDown, ChevronRight, Code2, File, FilePlus2, Folder, FolderOpen,
-  FolderPlus, GitBranch, Loader2, MessageSquare, PanelLeft, Play, RefreshCw,
-  Save, Send, Settings2, ShieldCheck, Sparkles, Terminal, Trash2, X, Check,
-  AlertCircle, Files, WandSparkles
+  AlertCircle,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  File,
+  FilePlus2,
+  Files,
+  Folder,
+  FolderOpen,
+  GitBranch,
+  Loader2,
+  MessageSquare,
+  Play,
+  RefreshCw,
+  Save,
+  Send,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Terminal,
+  WandSparkles,
+  X,
 } from "lucide-react";
 
-type NodeItem = { name: string; path: string; type: "file" | "directory"; children?: NodeItem[] };
+type NodeItem = {
+  name: string;
+  path: string;
+  type: "file" | "directory";
+  children?: NodeItem[];
+};
 type Edit = { path: string; content: string };
+type CommandProposal = {
+  executable: "composer" | "php" | "npm" | "go" | "python" | "py" | "mkdir";
+  args: string[];
+  cwd: string;
+  purpose: string;
+};
+type ChatMessage = { role: "user" | "assistant"; text: string };
+type GeminiModel = { name: string; displayName: string; description?: string };
 
 function languageFor(path: string) {
   const ext = path.split(".").pop()?.toLowerCase();
-  const map: Record<string,string> = { php:"php", js:"javascript", jsx:"javascript", ts:"typescript", tsx:"typescript", json:"json", css:"css", scss:"scss", html:"html", md:"markdown", sql:"sql", yml:"yaml", yaml:"yaml", xml:"xml", sh:"shell" };
-  return map[ext || ""] || (path.endsWith(".blade.php") ? "html" : "plaintext");
+  const languages: Record<string, string> = {
+    php: "php",
+    js: "javascript",
+    jsx: "javascript",
+    ts: "typescript",
+    tsx: "typescript",
+    json: "json",
+    css: "css",
+    scss: "scss",
+    html: "html",
+    md: "markdown",
+    sql: "sql",
+    yml: "yaml",
+    yaml: "yaml",
+    xml: "xml",
+    sh: "shell",
+  };
+  return languages[ext || ""] || "plaintext";
 }
 
-function Tree({ nodes, active, onOpen, onRefresh }: { nodes: NodeItem[]; active: string; onOpen: (n:NodeItem)=>void; onRefresh:()=>void }) {
-  const [expanded, setExpanded] = useState<Record<string,boolean>>({});
-  return <div className="tree">{nodes.map(node => <div key={node.path}>
-    <button className={`tree-row ${active===node.path?"selected":""}`} onClick={() => node.type==="directory" ? setExpanded(v=>({...v,[node.path]:!v[node.path]})) : onOpen(node)}>
-      {node.type==="directory" ? (expanded[node.path]?<ChevronDown/>:<ChevronRight/>) : <span className="tree-indent"/>}
-      {node.type==="directory" ? (expanded[node.path]?<FolderOpen/>:<Folder/>) : <File/>}
-      <span>{node.name}</span>
-    </button>
-    {node.type==="directory" && expanded[node.path] && <div className="tree-children"><Tree nodes={node.children||[]} active={active} onOpen={onOpen} onRefresh={onRefresh}/></div>}
-  </div>)}</div>;
+function Tree({
+  nodes,
+  active,
+  onOpen,
+}: {
+  nodes: NodeItem[];
+  active: string;
+  onOpen: (node: NodeItem) => void;
+}) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  return (
+    <div>
+      {nodes.map((node) => (
+        <div key={node.path}>
+          <button
+            className={`flex h-[27px] w-full items-center gap-[7px] whitespace-nowrap px-2 text-left text-[11px] ${
+              active === node.path
+                ? "bg-[#1c3557] text-[#dceaff]"
+                : "text-[#a8b5c8] hover:bg-[#1c293b]"
+            }`}
+            onClick={() =>
+              node.type === "directory"
+                ? setExpanded((value) => ({
+                    ...value,
+                    [node.path]: !value[node.path],
+                  }))
+                : onOpen(node)
+            }
+          >
+            {node.type === "directory" ? (
+              expanded[node.path] ? (
+                <ChevronDown className="h-[14px] w-[14px] shrink-0 text-[#8295b0]" />
+              ) : (
+                <ChevronRight className="h-[14px] w-[14px] shrink-0 text-[#8295b0]" />
+              )
+            ) : (
+              <span className="w-[14px] shrink-0" />
+            )}
+            {node.type === "directory" ? (
+              expanded[node.path] ? (
+                <FolderOpen className="h-[14px] w-[14px] shrink-0 text-[#8295b0]" />
+              ) : (
+                <Folder className="h-[14px] w-[14px] shrink-0 text-[#8295b0]" />
+              )
+            ) : (
+              <File className="h-[14px] w-[14px] shrink-0 text-[#8295b0]" />
+            )}
+            <span className="overflow-hidden text-ellipsis">{node.name}</span>
+          </button>
+          {node.type === "directory" && expanded[node.path] && (
+            <div className="pl-[13px]">
+              <Tree nodes={node.children || []} active={active} onOpen={onOpen} />
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function promptForPath(label: string) {
+  return window.prompt(label);
 }
 
 export default function Home() {
-  const [tree,setTree] = useState<NodeItem[]>([]);
-  const [root,setRoot] = useState("");
-  const [activePath,setActivePath] = useState("");
-  const [content,setContent] = useState("");
-  const [savedContent,setSavedContent] = useState("");
-  const [chat,setChat] = useState<{role:"user"|"assistant";text:string}[]>([
-    {role:"assistant",text:"Hi! I'm RavBro, your local AI coding partner. Open a file and tell me what you want to build, fix, or understand."}
+  const [tree, setTree] = useState<NodeItem[]>([]);
+  const [root, setRoot] = useState("");
+  const [activePath, setActivePath] = useState("");
+  const [content, setContent] = useState("");
+  const [savedContent, setSavedContent] = useState("");
+  const [chat, setChat] = useState<ChatMessage[]>([
+    {
+      role: "assistant",
+      text: "Hi! I'm RavBro, your local AI coding partner. Open a file and tell me what you want to build, fix, or understand.",
+    },
   ]);
-  const [prompt,setPrompt] = useState("");
-  const [loading,setLoading] = useState(false);
-  const [status,setStatus] = useState("Connecting to local workspace…");
-  const [error,setError] = useState("");
-  const [edits,setEdits] = useState<Edit[]>([]);
-  const [proposalMessage,setProposalMessage] = useState("");
-  const [tab,setTab] = useState<"assistant"|"changes">("assistant");
+  const [prompt, setPrompt] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState("Connecting to local workspace…");
+  const [error, setError] = useState("");
+  const [edits, setEdits] = useState<Edit[]>([]);
+  const [commands, setCommands] = useState<CommandProposal[]>([]);
+  const [commandRunning, setCommandRunning] = useState<number | null>(null);
+  const [commandResults, setCommandResults] = useState<
+    Record<number, { ok: boolean; output: string }>
+  >({});
+  const [proposalMessage, setProposalMessage] = useState("");
+  const [tab, setTab] = useState<"assistant" | "changes">("assistant");
+  const [models, setModels] = useState<GeminiModel[]>([]);
+  const [selectedModel, setSelectedModel] = useState("");
+  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelTesting, setModelTesting] = useState(false);
+  const [modelNotice, setModelNotice] = useState("");
+  const [modelTestPassed, setModelTestPassed] = useState<boolean | null>(null);
   const dirty = content !== savedContent;
 
   const refresh = useCallback(async () => {
     try {
-      const r = await fetch("/api/workspace"); const d = await r.json();
-      if (!r.ok) throw new Error(d.error);
-      setTree(d.tree); setRoot(d.root); setStatus("Local workspace connected"); setError("");
-    } catch(e) { setStatus("Workspace not configured"); setError(e instanceof Error?e.message:"Connection failed"); }
-  },[]);
-  useEffect(()=>{refresh()},[refresh]);
+      const response = await fetch("/api/workspace");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setTree(data.tree);
+      setRoot(data.root);
+      setStatus("Local workspace connected");
+      setError("");
+    } catch (caught) {
+      setStatus("Workspace not configured");
+      setError(caught instanceof Error ? caught.message : "Connection failed");
+    }
+  }, []);
 
-  const openFile = async (node:NodeItem) => {
-    if (dirty && !confirm("Discard unsaved changes in the current file?")) return;
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const loadModels = useCallback(async () => {
+    setModelsLoading(true);
+    setModelNotice("");
     try {
-      const r=await fetch(`/api/file?path=${encodeURIComponent(node.path)}`); const d=await r.json();
-      if(!r.ok) throw new Error(d.error);
-      setActivePath(node.path); setContent(d.content); setSavedContent(d.content); setError("");
-    } catch(e){setError(e instanceof Error?e.message:"Could not open file");}
+      const response = await fetch("/api/models");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      const loadedModels: GeminiModel[] = data.models;
+      setModels(loadedModels);
+      const storedModel = window.localStorage.getItem("ravbro.geminiModel");
+      const preferredModel =
+        loadedModels.find((model) => model.name === storedModel)?.name ||
+        loadedModels.find((model) => model.name === data.defaultModel)?.name ||
+        loadedModels[0]?.name ||
+        "";
+      setSelectedModel(preferredModel);
+      if (!loadedModels.length) {
+        setModelNotice("No models supporting generateContent were returned.");
+        setModelTestPassed(false);
+      }
+    } catch (caught) {
+      setModelNotice(
+        caught instanceof Error ? caught.message : "Could not load Gemini models.",
+      );
+      setModelTestPassed(false);
+    } finally {
+      setModelsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadModels();
+  }, [loadModels]);
+
+  useEffect(() => {
+    if (selectedModel) window.localStorage.setItem("ravbro.geminiModel", selectedModel);
+  }, [selectedModel]);
+
+  const testSelectedModel = async () => {
+    if (!selectedModel || modelTesting) return;
+    setModelTesting(true);
+    setModelNotice(`Testing ${selectedModel} with your API key…`);
+    setModelTestPassed(null);
+    try {
+      const response = await fetch("/api/models/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: selectedModel }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setModelNotice(`${selectedModel} is available for this API key.`);
+      setModelTestPassed(true);
+    } catch (caught) {
+      setModelNotice(
+        caught instanceof Error ? caught.message : "Gemini model test failed.",
+      );
+      setModelTestPassed(false);
+    } finally {
+      setModelTesting(false);
+    }
   };
+
+  const openFile = async (node: NodeItem) => {
+    if (dirty && !window.confirm("Discard unsaved changes in the current file?")) return;
+    try {
+      const response = await fetch(`/api/file?path=${encodeURIComponent(node.path)}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setActivePath(node.path);
+      setContent(data.content);
+      setSavedContent(data.content);
+      setError("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not open file");
+    }
+  };
+
   const save = async () => {
-    if(!activePath) return;
+    if (!activePath) return;
     try {
-      const r=await fetch("/api/file",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:activePath,content})});
-      const d=await r.json(); if(!r.ok) throw new Error(d.error);
-      setSavedContent(content); setStatus("Saved"); setError("");
-    } catch(e){setError(e instanceof Error?e.message:"Save failed");}
+      const response = await fetch("/api/file", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: activePath, content }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setSavedContent(content);
+      setStatus("Saved");
+      setError("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Save failed");
+    }
   };
+
   const createFile = async () => {
-    const p=promptForPath("New file path (relative to workspace):"); if(!p) return;
+    const path = promptForPath("New file path (relative to workspace):");
+    if (!path) return;
     try {
-      const r=await fetch("/api/file",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:p,content:""})});
-      const d=await r.json(); if(!r.ok) throw new Error(d.error);
-      await refresh(); await openFile({name:p.split("/").pop()||p,path:p,type:"file"});
-    }catch(e){setError(e instanceof Error?e.message:"Create failed");}
+      const response = await fetch("/api/file", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, content: "" }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      await refresh();
+      await openFile({
+        name: path.split("/").pop() || path,
+        path,
+        type: "file",
+      });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Create failed");
+    }
   };
+
   const deleteFile = async () => {
-    if(!activePath || !confirm(`Delete ${activePath}? A backup will be created first.`)) return;
+    if (
+      !activePath ||
+      !window.confirm(`Delete ${activePath}? A backup will be created first.`)
+    )
+      return;
     try {
-      const r=await fetch("/api/file",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:activePath})});
-      const d=await r.json(); if(!r.ok) throw new Error(d.error);
-      setActivePath("");setContent("");setSavedContent("");await refresh();
-    }catch(e){setError(e instanceof Error?e.message:"Delete failed");}
+      const response = await fetch("/api/file", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: activePath }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setActivePath("");
+      setContent("");
+      setSavedContent("");
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Delete failed");
+    }
   };
+
   const sendPrompt = async () => {
-    if(!prompt.trim()||loading) return;
-    const userText=prompt.trim(); setPrompt(""); setChat(v=>[...v,{role:"user",text:userText}]);setLoading(true);setError("");
+    if (!prompt.trim() || loading || commandRunning !== null) return;
+    if (!selectedModel) {
+      setError("Select an available Gemini model before sending a prompt.");
+      return;
+    }
+    const userText = prompt.trim();
+    setPrompt("");
+    setChat((messages) => [...messages, { role: "user", text: userText }]);
+    setLoading(true);
+    setError("");
     try {
-      const r=await fetch("/api/ai",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:userText,activePath,activeContent:content,mode:"agent"})});
-      const d=await r.json();if(!r.ok)throw new Error(d.error);
-      setChat(v=>[...v,{role:"assistant",text:d.message}]);
-      if(d.edits?.length){setEdits(d.edits);setProposalMessage(d.message);setTab("changes");}
-    }catch(e){const msg=e instanceof Error?e.message:"AI request failed";setError(msg);setChat(v=>[...v,{role:"assistant",text:`I couldn't complete that request: ${msg}`}]);}
-    finally{setLoading(false);}
+      const response = await fetch("/api/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: userText,
+          activePath,
+          activeContent: content,
+          mode: "agent",
+          model: selectedModel,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setChat((messages) => [
+        ...messages,
+        { role: "assistant", text: data.message },
+      ]);
+      if (data.edits?.length) {
+        setEdits(data.edits);
+        setProposalMessage(data.message);
+        setTab("changes");
+      }
+      if (data.commands?.length) {
+        setCommands(data.commands);
+        setCommandResults({});
+        setProposalMessage(data.message);
+        setTab("changes");
+      }
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : "AI request failed";
+      setError(message);
+      setChat((messages) => [
+        ...messages,
+        { role: "assistant", text: `I couldn't complete that request: ${message}` },
+      ]);
+    } finally {
+      setLoading(false);
+    }
   };
+
+  const runCommand = async (command: CommandProposal, index: number) => {
+    if (commandRunning !== null || loading) return;
+    const commandText = [command.executable, ...command.args].join(" ");
+    if (
+      !window.confirm(
+        `Run this approved generator command?\n\nFolder: ${command.cwd === "." ? "workspace root" : command.cwd}\nCommand: ${commandText}\n\n${command.purpose}`,
+      )
+    )
+      return;
+
+    setCommandRunning(index);
+    setCommandResults((results) => {
+      const next = { ...results };
+      delete next[index];
+      return next;
+    });
+    try {
+      const response = await fetch("/api/terminal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        const detail = [data.error, data.output].filter(Boolean).join("\n\n");
+        throw new Error(detail || "Terminal command failed.");
+      }
+      setCommandResults((results) => ({
+        ...results,
+        [index]: {
+          ok: true,
+          output: data.output || "Command completed without output.",
+        },
+      }));
+      await refresh();
+    } catch (caught) {
+      setCommandResults((results) => ({
+        ...results,
+        [index]: {
+          ok: false,
+          output: caught instanceof Error ? caught.message : "Terminal command failed.",
+        },
+      }));
+    } finally {
+      setCommandRunning(null);
+    }
+  };
+
   const apply = async () => {
-    if(!edits.length||!confirm(`Apply ${edits.length} proposed file change(s)? Existing files will be backed up.`))return;
+    if (
+      !edits.length ||
+      !window.confirm(
+        `Apply ${edits.length} proposed file change(s)? Existing files will be backed up.`,
+      )
+    )
+      return;
     setLoading(true);
     try {
-      const r=await fetch("/api/apply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({edits})});
-      const d=await r.json();if(!r.ok)throw new Error(d.error);
-      setEdits([]);await refresh();
-      if(activePath){const current=edits.find(e=>e.path===activePath);if(current){setContent(current.content);setSavedContent(current.content);}}
-      setChat(v=>[...v,{role:"assistant",text:`Applied ${d.applied} file change(s). Backups are stored in .ravbro-backups.`}]);
+      const response = await fetch("/api/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ edits }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setEdits([]);
+      await refresh();
+      if (activePath) {
+        const current = edits.find((edit) => edit.path === activePath);
+        if (current) {
+          setContent(current.content);
+          setSavedContent(current.content);
+        }
+      }
+      setChat((messages) => [
+        ...messages,
+        {
+          role: "assistant",
+          text: `Applied ${data.applied} file change(s). Backups are stored in .ravbro-backups.`,
+        },
+      ]);
       setTab("assistant");
-    }catch(e){setError(e instanceof Error?e.message:"Apply failed");}
-    finally{setLoading(false);}
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Apply failed");
+    } finally {
+      setLoading(false);
+    }
   };
-  const discard = () => {setEdits([]);setProposalMessage("");setTab("assistant");};
-  const preview = useMemo(()=>edits.find(e=>e.path===activePath),[edits,activePath]);
 
-  return <main className="app-shell">
-    <header className="topbar">
-      <div className="brand"><div className="brand-mark">R</div><div><b>RavBro</b><small>AI CODE EDITOR</small></div></div>
-      <div className="top-center"><span className="workspace-dot"/><span>{root?root.split(/[\\/]/).filter(Boolean).slice(-2).join("/"):"No workspace"}</span><span className="top-muted">· Local workspace</span></div>
-      <div className="top-actions"><span className="connection"><span className="live-dot"/>{status}</span><button className="icon-button" title="Refresh workspace" onClick={refresh}><RefreshCw size={16}/></button></div>
-    </header>
+  const discard = () => {
+    setEdits([]);
+    setCommands([]);
+    setCommandResults({});
+    setProposalMessage("");
+    setTab("assistant");
+  };
+  const workspaceName = root
+    ? root.split(/[\\/]/).filter(Boolean).slice(-1)[0]
+    : "WORKSPACE";
+  const pendingCommandCount = commands.filter(
+    (_, index) => !commandResults[index]?.ok,
+  ).length;
+  const pendingActionCount = edits.length + pendingCommandCount;
+  const commandSequenceComplete = commands.every(
+    (_, index) => commandResults[index]?.ok,
+  );
 
-    <div className="main-layout">
-      <aside className="activitybar">
-        <button className="activity active" title="Explorer"><Files/></button>
-        <button className="activity" title="Search" onClick={()=>setError("Search panel is planned for a future version.")}><MessageSquare/></button>
-        <button className="activity" title="Source control" onClick={()=>setError("Git integration is planned for a future version.")}><GitBranch/></button>
-        <div className="activity-spacer"/>
-        <button className="activity" title="Settings" onClick={()=>setError("Configure GEMINI_MODEL and GEMINI_API_KEY in .env.local.")}><Settings2/></button>
-      </aside>
-
-      <aside className="sidebar">
-        <div className="panel-heading"><span>EXPLORER</span><div><button title="New file" onClick={createFile}><FilePlus2 size={15}/></button><button title="Refresh" onClick={refresh}><RefreshCw size={14}/></button></div></div>
-        <div className="project-label"><ChevronDown size={13}/><span>{root?root.split(/[\\/]/).filter(Boolean).slice(-1)[0]:"WORKSPACE"}</span></div>
-        {tree.length?<Tree nodes={tree} active={activePath} onOpen={openFile} onRefresh={refresh}/>:<div className="empty-tree"><Folder size={24}/><p>Workspace is empty or not configured.</p><small>Set RAVBRO_WORKSPACE in .env.local.</small></div>}
-        <div className="sidebar-bottom"><ShieldCheck size={14}/> Files stay on this computer</div>
-      </aside>
-
-      <section className="editor-area">
-        <div className="tabbar">
-          {activePath?<div className="file-tab"><File size={14}/><span>{activePath.split("/").pop()}</span>{dirty&&<i/>}<button onClick={()=>{setActivePath("");setContent("");setSavedContent("");}}><X size={13}/></button></div>:<div className="welcome-tab"><Code2 size={14}/> Welcome</div>}
-          <div className="tab-actions"><button onClick={save} disabled={!activePath||!dirty} className="save-button"><Save size={14}/> Save</button><button onClick={deleteFile} disabled={!activePath} title="Delete current file"><Trash2 size={14}/></button></div>
+  return (
+    <main className="flex h-screen flex-col overflow-hidden bg-[#0d1119] text-[#dce4f0]">
+      <header className="flex h-12 shrink-0 items-center gap-[22px] border-b border-[#253044] bg-[#101722] px-[15px] max-[560px]:px-[9px]">
+        <div className="flex w-[220px] shrink-0 items-center gap-[9px] max-[1050px]:w-[185px] max-[760px]:w-auto max-[760px]:flex-1">
+          <div className="grid h-[29px] w-[29px] place-items-center rounded-lg bg-gradient-to-br from-[#3778ff] to-[#6859dc] text-[18px] font-extrabold text-white shadow-[0_4px_14px_#315ac044]">
+            R
+          </div>
+          <div>
+            <b className="block text-[14px] tracking-[.3px]">RavBro</b>
+            <small className="text-[8px] tracking-[1.5px] text-[#7f91aa]">
+              AI CODE EDITOR
+            </small>
+          </div>
         </div>
-        {activePath?<Editor height="100%" theme="vs-dark" language={languageFor(activePath)} value={content} onChange={v=>setContent(v||"")} options={{fontSize:13,minimap:{enabled:false},automaticLayout:true,wordWrap:"on",scrollBeyondLastLine:false,padding:{top:16},fontFamily:"'Cascadia Code', Consolas, monospace"}}/>:
-          <div className="welcome-screen"><div className="welcome-logo"><Code2 size={34}/></div><h1>Welcome to <span>RavBro</span></h1><p>Your local workspace, powered by Gemini AI.</p><div className="welcome-grid"><div><FilePlus2/><b>Create a file</b><small>Start with a new source file</small><button onClick={createFile}>New File</button></div><div><Sparkles/><b>Ask RavBro AI</b><small>Describe a feature or bug</small><button onClick={()=>document.getElementById("ai-prompt")?.focus()}>Open AI Assistant</button></div></div><div className="hint">Tip: choose a file from Explorer, then ask RavBro to explain, refactor, or fix it.</div></div>}
+        <div className="flex flex-1 items-center gap-2 text-[11px] text-[#c5cfdd] max-[760px]:hidden">
+          <span className="h-[7px] w-[7px] rounded-full bg-[#42c98b] shadow-[0_0_8px_#42c98b66]" />
+          <span className="truncate">
+            {root
+              ? root.split(/[\\/]/).filter(Boolean).slice(-2).join("/")
+              : "No workspace"}
+          </span>
+          <span className="text-[#718097]">· Local workspace</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="flex items-center gap-[7px] text-[10px] text-[#91a0b4] max-[760px]:hidden">
+            <span className="h-[7px] w-[7px] rounded-full bg-[#42c98b] shadow-[0_0_8px_#42c98b66]" />
+            {status}
+          </span>
+          <button
+            className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white"
+            title="Refresh workspace"
+            onClick={refresh}
+          >
+            <RefreshCw size={16} />
+          </button>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        <aside className="flex w-[47px] shrink-0 flex-col items-center gap-[9px] border-r border-[#253044] bg-[#0d141f] py-[9px] max-[760px]:w-[38px]">
+          <button
+            className="border-l-2 border-[#4f8cff] px-[9px] py-[9px] text-[#7eacff]"
+            title="Explorer"
+          >
+            <Files size={19} />
+          </button>
+          <button
+            className="border-l-2 border-transparent px-[9px] py-[9px] text-[#687991]"
+            title="Search"
+            onClick={() =>
+              setError("Search panel is planned for a future version.")
+            }
+          >
+            <MessageSquare size={19} />
+          </button>
+          <button
+            className="border-l-2 border-transparent px-[9px] py-[9px] text-[#687991]"
+            title="Source control"
+            onClick={() =>
+              setError("Git integration is planned for a future version.")
+            }
+          >
+            <GitBranch size={19} />
+          </button>
+          <div className="flex-1" />
+          <button
+            className="border-l-2 border-transparent px-[9px] py-[9px] text-[#687991]"
+            title="Settings"
+            onClick={() =>
+              setError("Configure GEMINI_MODEL and GEMINI_API_KEY in .env.local.")
+            }
+          >
+            <Settings2 size={19} />
+          </button>
+        </aside>
+
+        <aside className="flex w-[225px] shrink-0 flex-col border-r border-[#253044] bg-[#111925] max-[1050px]:w-[185px] max-[760px]:hidden">
+          <div className="flex h-[39px] items-center justify-between px-3 text-[10px] font-bold tracking-[1px] text-[#9eacc0]">
+            <span>EXPLORER</span>
+            <div className="flex gap-[3px]">
+              <button
+                className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white"
+                title="New file"
+                onClick={createFile}
+              >
+                <FilePlus2 size={15} />
+              </button>
+              <button
+                className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white"
+                title="Refresh"
+                onClick={refresh}
+              >
+                <RefreshCw size={14} />
+              </button>
+            </div>
+          </div>
+          <div className="flex items-center gap-[6px] border-y border-[#202b3c] px-3 py-[9px] text-[10px] font-bold text-[#aab7c9]">
+            <ChevronDown size={13} />
+            <span className="truncate">{workspaceName}</span>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto py-[5px]">
+            {tree.length ? (
+              <Tree nodes={tree} active={activePath} onOpen={openFile} />
+            ) : (
+              <div className="px-[15px] py-[25px] text-center text-[11px] text-[#7c8da5]">
+                <Folder className="mx-auto text-[#526987]" size={24} />
+                <p className="my-[10px] mb-[5px]">
+                  Workspace is empty or not configured.
+                </p>
+                <small className="leading-relaxed text-[#65758b]">
+                  Set RAVBRO_WORKSPACE in .env.local.
+                </small>
+              </div>
+            )}
+          </div>
+          <div className="mt-auto flex items-center gap-[7px] border-t border-[#253044] p-[10px] text-[10px] text-[#71849c]">
+            <ShieldCheck className="text-[#54bd91]" size={14} />
+            Files stay on this computer
+          </div>
+        </aside>
+
+        <section className="relative flex min-h-0 min-w-0 flex-1">
+          <div className="absolute inset-x-0 top-0 z-10 flex h-9 items-center justify-between border-b border-[#253044] bg-[#111925]">
+            {activePath ? (
+              <div className="flex h-9 items-center gap-2 border-r border-[#253044] bg-[#172233] px-[13px] text-[11px] text-[#d1dbea]">
+                <File className="text-[#80aaff]" size={14} />
+                <span className="max-w-[200px] truncate">
+                  {activePath.split("/").pop()}
+                </span>
+                {dirty && (
+                  <i className="h-[6px] w-[6px] rounded-full bg-[#e4b75a]" />
+                )}
+                <button
+                  className="flex p-[2px] text-[#8291a7]"
+                  title="Close file"
+                  onClick={() => {
+                    if (
+                      dirty &&
+                      !window.confirm("Discard unsaved changes in the current file?")
+                    )
+                      return;
+                    setActivePath("");
+                    setContent("");
+                    setSavedContent("");
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ) : (
+              <div className="flex h-9 items-center gap-2 px-[13px] text-[11px] text-[#91a0b4]">
+                <Code2 size={14} /> Welcome
+              </div>
+            )}
+            <div className="flex items-center gap-[7px] pr-[9px]">
+              <button
+                className="flex items-center gap-[5px] rounded px-[5px] py-[5px] text-[10px] text-[#8998ad] hover:bg-[#263247] hover:text-white disabled:opacity-40"
+                onClick={save}
+                disabled={!activePath || !dirty}
+              >
+                <Save size={14} /> Save
+              </button>
+              <button
+                className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white disabled:opacity-40"
+                onClick={deleteFile}
+                disabled={!activePath}
+                title="Delete current file"
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          </div>
+
+          {activePath ? (
+            <div className="min-h-0 flex-1 pt-9">
+              <Editor
+                height="100%"
+                theme="vs-dark"
+                language={languageFor(activePath)}
+                value={content}
+                onChange={(value) => setContent(value || "")}
+                options={{
+                  fontSize: 13,
+                  minimap: { enabled: false },
+                  automaticLayout: true,
+                  wordWrap: "on",
+                  scrollBeyondLastLine: false,
+                  padding: { top: 16 },
+                  fontFamily: "'Cascadia Code', Consolas, monospace",
+                }}
+              />
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[radial-gradient(ellipse_at_50%_43%,#1b2a43_0%,#111925_55%,#0f1722_100%)] p-5 text-center">
+              <div className="grid h-[65px] w-[65px] place-items-center rounded-[18px] border border-[#34527c] bg-[#1b3152] text-[#79aaff] shadow-[0_12px_35px_#0004]">
+                <Code2 size={34} />
+              </div>
+              <h1 className="mb-[7px] mt-[19px] text-[25px] font-semibold tracking-[-.8px]">
+                Welcome to <span className="text-[#75a6ff]">RavBro</span>
+              </h1>
+              <p className="m-0 text-[12px] text-[#8292a9]">
+                Your local workspace, powered by Gemini AI.
+              </p>
+              <div className="mt-[35px] grid w-full max-w-[460px] grid-cols-2 gap-3 max-[560px]:grid-cols-1">
+                <div className="flex flex-col items-center gap-2 rounded-[9px] border border-[#2b3b54] bg-[#172335] p-[17px]">
+                  <FilePlus2 className="text-[#77a7ff]" size={20} />
+                  <b className="text-[12px]">Create a file</b>
+                  <small className="text-[10px] text-[#8493a8]">
+                    Start with a new source file
+                  </small>
+                  <button
+                    className="mt-1 rounded border border-[#3b5c89] bg-[#263e60] px-3 py-[6px] text-[10px]"
+                    onClick={createFile}
+                  >
+                    New File
+                  </button>
+                </div>
+                <div className="flex flex-col items-center gap-2 rounded-[9px] border border-[#2b3b54] bg-[#172335] p-[17px]">
+                  <Sparkles className="text-[#77a7ff]" size={20} />
+                  <b className="text-[12px]">Ask RavBro AI</b>
+                  <small className="text-[10px] text-[#8493a8]">
+                    Describe a feature or bug
+                  </small>
+                  <button
+                    className="mt-1 rounded border border-[#3b5c89] bg-[#263e60] px-3 py-[6px] text-[10px]"
+                    onClick={() =>
+                      document.getElementById("ai-prompt")?.focus()
+                    }
+                  >
+                    Open AI Assistant
+                  </button>
+                </div>
+              </div>
+              <div className="mt-[22px] text-[10px] text-[#6e7f97]">
+                Tip: choose a file from Explorer, then ask RavBro to explain,
+                refactor, or fix it.
+              </div>
+            </div>
+          )}
         </section>
 
-        <aside className="ai-panel">
-          <div className="ai-header"><div className="ai-title"><div className="ai-icon"><Bot size={17}/></div><div><b>RavBro AI</b><small>GEMINI AGENT</small></div></div><span className="model-tag">AI</span></div>
-          <div className="ai-tabs"><button className={tab==="assistant"?"chosen":""} onClick={()=>setTab("assistant")}><MessageSquare size={13}/> Assistant</button><button className={tab==="changes"?"chosen":""} onClick={()=>setTab("changes")}>Changes {edits.length>0&&<span className="count">{edits.length}</span>}</button></div>
-          {tab==="assistant"?<>
-            <div className="chat-messages">{chat.map((m,i)=><div key={i} className={`message ${m.role}`}><div className="message-avatar">{m.role==="assistant"?<Sparkles size={13}/>:<span>Y</span>}</div><div className="message-body"><small>{m.role==="assistant"?"RavBro":"YOU"}</small><p>{m.text}</p></div></div>)}{loading&&<div className="thinking"><Loader2 className="spin" size={15}/> RavBro is thinking…</div>}</div>
-            <div className="prompt-area"><div className="prompt-tools"><span><WandSparkles size={13}/> Agent mode</span><span>{activePath?activePath.split("/").pop():"Workspace context"}</span></div><textarea id="ai-prompt" value={prompt} onChange={e=>setPrompt(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendPrompt();}}} placeholder="Ask RavBro to build, edit, or fix code…" rows={4}/><div className="prompt-footer"><small>Enter to send · Shift+Enter for newline</small><button className="send-button" disabled={!prompt.trim()||loading} onClick={sendPrompt}>{loading?<Loader2 className="spin" size={15}/>:<Send size={15}/>}</button></div></div>
-          </>:<div className="changes-panel"><div className="changes-heading"><b>Proposed changes</b><span>{edits.length} file(s)</span></div>{proposalMessage&&<p className="proposal-note">{proposalMessage}</p>}{edits.length? <>{edits.map((edit,i)=><div className="change-item" key={edit.path}><div><File size={14}/><b>{edit.path}</b></div><small>{edit.content.split("\n").length} lines · full-file replacement</small><button onClick={()=>{setActivePath(edit.path);setContent(edit.content);setSavedContent("");setTab("assistant");}}>Preview in editor</button></div>)}<div className="change-actions"><button className="discard-button" onClick={discard}>Discard</button><button className="apply-button" onClick={apply} disabled={loading}><Check size={14}/> Apply changes</button></div></>:<div className="no-changes"><Check size={22}/><b>No pending changes</b><small>Ask RavBro to edit files. Review proposals here before applying.</small></div>}</div>}
-          {error&&<div className="error-box"><AlertCircle size={14}/><span>{error}</span><button onClick={()=>setError("")}><X size={13}/></button></div>}
-          <div className="ai-footer"><span><span className="live-dot"/> Local agent ready</span><span>Gemini API</span></div>
-        </aside>
-      </section>
-    </div>
-    <footer className="statusbar"><div><GitBranch size={12}/> local <span>·</span><span>{activePath||"No file selected"}</span></div><div><span>{dirty?"● Unsaved changes":"✓ Saved"}</span><span>UTF-8</span><span>RavBro v1.0</span></div></footer>
-  </main>;
-}
+        <aside className="flex w-[325px] shrink-0 flex-col border-l border-[#253044] bg-[#111925] max-[1050px]:w-[285px] max-[760px]:w-[275px] max-[560px]:hidden">
+          <div className="flex h-[51px] items-center justify-between border-b border-[#253044] px-[13px]">
+            <div className="flex items-center gap-[9px]">
+              <div className="grid h-[29px] w-[29px] place-items-center rounded-lg bg-[#28345a] text-[#a7a0ff]">
+                <Bot size={17} />
+              </div>
+              <div>
+                <b className="block text-[12px]">RavBro AI</b>
+                <small className="text-[8px] tracking-[1px] text-[#8b9bb2]">
+                  GEMINI AGENT
+                </small>
+              </div>
+            </div>
+            <span className="rounded-[5px] bg-[#292747] px-[7px] py-1 text-[9px] text-[#a7a0ff]">
+              AI
+            </span>
+          </div>
+          <div className="border-b border-[#253044] px-[11px] py-2">
+            <label
+              className="mb-[5px] block text-[8px] font-semibold tracking-[1px] text-[#8291a7]"
+              htmlFor="gemini-model"
+            >
+              GEMINI MODEL
+            </label>
+            <div className="flex gap-[6px]">
+              <select
+                id="gemini-model"
+                className="min-w-0 flex-1 rounded border border-[#34435b] bg-[#151f2e] px-2 py-[6px] text-[10px] text-[#dce4f0] outline-none focus:border-[#6f91ff] disabled:opacity-50"
+                value={selectedModel}
+                disabled={modelsLoading || modelTesting || models.length === 0}
+                onChange={(event) => {
+                  setSelectedModel(event.target.value);
+                  setModelNotice("");
+                  setModelTestPassed(null);
+                }}
+              >
+                {models.length === 0 && (
+                  <option value="">
+                    {modelsLoading ? "Loading available models…" : "No models found"}
+                  </option>
+                )}
+                {models.map((model) => (
+                  <option key={model.name} value={model.name}>
+                    {model.displayName} · {model.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="flex shrink-0 items-center gap-[5px] rounded border border-[#3b5277] bg-[#202f48] px-2 text-[9px] text-[#cbd9f0] hover:bg-[#293d5d] disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => void testSelectedModel()}
+                disabled={!selectedModel || modelsLoading || modelTesting}
+                title="Test model access using the configured API key"
+              >
+                {modelTesting ? (
+                  <Loader2 className="ravbro-spin" size={12} />
+                ) : (
+                  <Check size={12} />
+                )}
+                Test
+              </button>
+              <button
+                className="rounded border border-[#34435b] px-[6px] text-[#8998ad] hover:bg-[#263247] hover:text-white disabled:opacity-50"
+                onClick={() => void loadModels()}
+                disabled={modelsLoading || modelTesting}
+                title="Refresh model list"
+              >
+                <RefreshCw
+                  className={modelsLoading ? "ravbro-spin" : ""}
+                  size={12}
+                />
+              </button>
+            </div>
+            <p
+              className={`mb-0 mt-[5px] break-words text-[9px] leading-relaxed ${
+                modelTestPassed === true
+                  ? "text-[#70d6a5]"
+                  : modelTestPassed === false
+                    ? "text-[#ffb8bd]"
+                    : "text-[#71849c]"
+              }`}
+              role="status"
+            >
+              {modelNotice ||
+                (modelsLoading
+                  ? "Loading models from the Gemini API…"
+                  : "Test a model to verify access with this API key.")}
+            </p>
+          </div>
+          <div className="flex h-[37px] gap-3 border-b border-[#253044] px-[10px]">
+            <button
+              className={`flex items-center gap-[6px] border-b-2 px-[5px] text-[10px] ${
+                tab === "assistant"
+                  ? "border-[#6f91ff] text-[#dbe6f6]"
+                  : "border-transparent text-[#8291a7]"
+              }`}
+              onClick={() => setTab("assistant")}
+            >
+              <MessageSquare size={13} /> Assistant
+            </button>
+            <button
+              className={`flex items-center gap-[6px] border-b-2 px-[5px] text-[10px] ${
+                tab === "changes"
+                  ? "border-[#6f91ff] text-[#dbe6f6]"
+                  : "border-transparent text-[#8291a7]"
+              }`}
+              onClick={() => setTab("changes")}
+            >
+              Changes
+              {pendingActionCount > 0 && (
+                <span className="rounded-[9px] bg-[#34466b] px-[5px] py-[2px] text-[#c9d9ff]">
+                  {pendingActionCount}
+                </span>
+              )}
+            </button>
+          </div>
 
-function promptForPath(label:string) { return window.prompt(label); }
+          {tab === "assistant" ? (
+            <>
+              <div className="flex-1 overflow-auto p-[14px]">
+                {chat.map((message, index) => (
+                  <div className="mb-[18px] flex gap-2" key={index}>
+                    <div
+                      className={`grid h-[23px] w-[23px] shrink-0 place-items-center rounded-[7px] text-[10px] ${
+                        message.role === "assistant"
+                          ? "bg-[#29395a] text-[#a9b2ff]"
+                          : "bg-[#28443f] text-[#a4e5c6]"
+                      }`}
+                    >
+                      {message.role === "assistant" ? (
+                        <Sparkles size={13} />
+                      ) : (
+                        "Y"
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <small className="text-[8px] font-bold tracking-[1px] text-[#8191a8]">
+                        {message.role === "assistant" ? "RavBro" : "YOU"}
+                      </small>
+                      <p className="mb-0 mt-[5px] whitespace-pre-wrap break-words text-[11px] leading-[1.65] text-[#c0ccdc]">
+                        {message.text}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+                {loading && (
+                  <div className="flex items-center gap-[7px] p-2 text-[10px] text-[#91a3bd]">
+                    <Loader2 className="ravbro-spin" size={15} />
+                    RavBro is thinking…
+                  </div>
+                )}
+              </div>
+              <div className="m-[10px] rounded-[9px] border border-[#34435b] bg-[#151f2e] p-[9px]">
+                <div className="flex items-center justify-between text-[9px] text-[#8192aa]">
+                  <span className="flex items-center gap-[5px] text-[#b2a9ff]">
+                    <WandSparkles size={13} /> Agent mode
+                  </span>
+                  <span className="max-w-[145px] truncate">
+                    {activePath ? activePath.split("/").pop() : "Workspace context"}
+                  </span>
+                </div>
+                <textarea
+                  id="ai-prompt"
+                  className="my-[11px] block max-h-[170px] min-h-[78px] w-full resize-y bg-transparent p-0 text-[11px] leading-relaxed text-[#e1e8f3] outline-none placeholder:text-[#65758c]"
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      void sendPrompt();
+                    }
+                  }}
+                  placeholder="Ask RavBro to build, edit, or fix code…"
+                  rows={4}
+                />
+                <div className="flex items-center justify-between">
+                  <small className="text-[8px] text-[#6e8098]">
+                    Enter to send · Shift+Enter for newline
+                  </small>
+                  <button
+                    className="grid h-[27px] w-[27px] place-items-center rounded-md bg-[#477cf0] text-white disabled:bg-[#34425b]"
+                    disabled={
+                      !prompt.trim() ||
+                      loading ||
+                      commandRunning !== null ||
+                      !selectedModel
+                    }
+                    onClick={() => void sendPrompt()}
+                  >
+                    {loading ? (
+                      <Loader2 className="ravbro-spin" size={15} />
+                    ) : (
+                      <Send size={15} />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="flex-1 overflow-auto p-[13px]">
+              <div className="flex items-center justify-between text-[11px]">
+                <b>Proposed workspace actions</b>
+                <span className="text-right text-[9px] text-[#8a9bb1]">
+                  {edits.length} file(s) · {pendingCommandCount} pending command(s)
+                </span>
+              </div>
+              {proposalMessage && (
+                <p className="rounded-md bg-[#1a2638] p-[9px] text-[10px] leading-relaxed text-[#9dacc1]">
+                  {proposalMessage}
+                </p>
+              )}
+              {edits.map((edit) => (
+                <div
+                  className="border-b border-[#253146] py-[11px]"
+                  key={edit.path}
+                >
+                  <div className="flex items-center gap-[7px] break-all text-[10px]">
+                    <File className="shrink-0 text-[#78a7ff]" size={14} />
+                    <b>{edit.path}</b>
+                  </div>
+                  <small className="my-[6px] block text-[9px] text-[#8292a8]">
+                    {edit.content.split("\n").length} lines · full-file replacement
+                  </small>
+                  <button
+                    className="rounded border border-[#3a5274] bg-[#253b5a] px-2 py-[5px] text-[9px]"
+                    onClick={() => {
+                      setActivePath(edit.path);
+                      setContent(edit.content);
+                      setSavedContent("");
+                      setTab("assistant");
+                    }}
+                  >
+                    Preview in editor
+                  </button>
+                </div>
+              ))}
+              {commands.length > 0 && (
+                <section className="mt-4">
+                  <div className="mb-2 flex items-center gap-[6px] text-[10px] font-semibold text-[#cbd9f0]">
+                    <Terminal size={14} className="text-[#8daaff]" />
+                    Terminal generator commands
+                  </div>
+                  <p className="mb-2 rounded-md border border-[#5b4828] bg-[#302819] p-2 text-[9px] leading-relaxed text-[#e2c98e]">
+                    Only approved project generators are supported. Each command
+                    requires its own confirmation and runs in the configured workspace.
+                    npm install may run package lifecycle scripts. Generated files are
+                    not automatically backed up; dismissing a proposal cannot undo a
+                    command that has already completed.
+                  </p>
+                  {commands.map((command, index) => {
+                    const result = commandResults[index];
+                    const earlierCommandsSucceeded = commands
+                      .slice(0, index)
+                      .every((_, previousIndex) => commandResults[previousIndex]?.ok);
+                    const canRun =
+                      earlierCommandsSucceeded &&
+                      !result?.ok &&
+                      commandRunning === null &&
+                      !loading;
+                    const commandText = [
+                      command.executable,
+                      ...command.args,
+                    ].join(" ");
+
+                    return (
+                      <div
+                        className="mb-2 rounded-md border border-[#2b3b54] bg-[#151f2e] p-2"
+                        key={`${commandText}-${index}`}
+                      >
+                        <p className="mb-2 text-[9px] leading-relaxed text-[#9dacc1]">
+                          {command.purpose}
+                        </p>
+                        <div className="mb-1 flex items-center gap-1 text-[9px] text-[#8292a8]">
+                          <span>Folder:</span>
+                          <code className="font-mono text-[#cbd9f0]">
+                            {command.cwd === "." ? "workspace root" : command.cwd}
+                          </code>
+                        </div>
+                        <code className="block overflow-x-auto whitespace-pre rounded bg-[#0d141f] p-2 font-mono text-[10px] text-[#b8d2ff]">
+                          {commandText}
+                        </code>
+                        <button
+                          className="mt-2 flex items-center gap-[5px] rounded border border-[#3b5277] bg-[#202f48] px-2 py-[5px] text-[9px] text-[#cbd9f0] hover:bg-[#293d5d] disabled:cursor-not-allowed disabled:opacity-40"
+                          disabled={!canRun}
+                          onClick={() => void runCommand(command, index)}
+                        >
+                          {commandRunning === index ? (
+                            <Loader2 className="ravbro-spin" size={12} />
+                          ) : result?.ok ? (
+                            <Check size={12} />
+                          ) : (
+                            <Play size={12} />
+                          )}
+                          {commandRunning === index
+                            ? "Running…"
+                            : result?.ok
+                              ? "Completed"
+                              : result
+                                ? "Retry command"
+                                : "Review & run"}
+                        </button>
+                        {result && (
+                          <pre
+                            className={`mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border p-2 font-mono text-[9px] leading-relaxed ${
+                              result.ok
+                                ? "border-[#285840] bg-[#14251d] text-[#a6dfbf]"
+                                : "border-[#66373d] bg-[#2a191c] text-[#ffb8bd]"
+                            }`}
+                          >
+                            {result.output}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+                </section>
+              )}
+              {edits.length > 0 || commands.length > 0 ? (
+                <div className="mt-[15px] flex gap-2">
+                  <button
+                    className="flex-1 rounded border border-[#3b485c] px-[5px] py-2 text-[10px] text-[#aab7c9]"
+                    onClick={discard}
+                    disabled={commandRunning !== null}
+                  >
+                    Dismiss proposals
+                  </button>
+                  {edits.length > 0 && (
+                    <button
+                      className="flex flex-1 items-center justify-center gap-[5px] rounded border border-[#399b75] bg-[#287b5b] px-[5px] py-2 text-[10px] text-white disabled:opacity-40"
+                      onClick={() => void apply()}
+                      disabled={
+                        loading ||
+                        commandRunning !== null ||
+                        !commandSequenceComplete
+                      }
+                      title={
+                        commandSequenceComplete
+                          ? "Apply the proposed file changes"
+                          : "Run the proposed setup commands first"
+                      }
+                    >
+                      <Check size={14} /> Apply file changes
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-[9px] px-[15px] py-[55px] text-center text-[#8292a9]">
+                  <Check className="text-[#54bd91]" size={22} />
+                  <b className="text-[11px] text-[#c4cfdd]">No proposed actions</b>
+                  <small className="text-[10px] leading-relaxed">
+                    Ask RavBro to scaffold files or generate code.
+                  </small>
+                </div>
+              )}
+            </div>
+          )}
+
+          {error && (
+            <div className="mx-[10px] mb-2 flex items-start gap-[7px] rounded-md border border-[#7d3b43] bg-[#48262b] p-2 text-[9px] leading-relaxed text-[#ffb8bd]">
+              <AlertCircle className="shrink-0" size={14} />
+              <span className="flex-1 break-words">{error}</span>
+              <button onClick={() => setError("")}>
+                <X size={13} />
+              </button>
+            </div>
+          )}
+          <div className="flex h-[30px] items-center justify-between border-t border-[#253044] px-3 text-[9px] text-[#77889f]">
+            <span className="flex items-center gap-[6px]">
+              <span className="h-[6px] w-[6px] rounded-full bg-[#42c98b] shadow-[0_0_8px_#42c98b66]" />
+              Local agent ready
+            </span>
+            <span>Gemini API</span>
+          </div>
+        </aside>
+      </div>
+
+      <footer className="flex h-[23px] shrink-0 items-center justify-between bg-[#2859a5] px-[10px] text-[9px] text-[#e6efff]">
+        <div className="flex items-center gap-[10px]">
+          <GitBranch size={12} /> local <span>·</span>
+          <span className="max-w-[35vw] truncate">
+            {activePath || "No file selected"}
+          </span>
+        </div>
+        <div className="flex items-center gap-[10px]">
+          <span>{dirty ? "● Unsaved changes" : "✓ Saved"}</span>
+          <span>UTF-8</span>
+          <span>RavBro v1.0</span>
+        </div>
+      </footer>
+    </main>
+  );
+}

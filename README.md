@@ -1,6 +1,6 @@
 # RavBro v1.0 — Local AI Code Editor
 
-RavBro is a local-first code editor starter kit built with Next.js, Monaco Editor, Node.js filesystem APIs and Google Gemini.
+RavBro is a local-first code editor starter kit built with Next.js, Tailwind CSS, Monaco Editor, Node.js filesystem APIs and Google Gemini.
 
 ## Requirements
 - Node.js 20.9 or newer
@@ -30,16 +30,21 @@ npm run dev
 - Monaco code editor with syntax highlighting.
 - Workspace file tree (bounded to `RAVBRO_WORKSPACE`).
 - Read, create, rename and delete files.
+- Gemini model selection from the models available to the configured API key.
+- Test selected Gemini model access before using it for chat.
 - Gemini chat with workspace context.
 - AI edit proposals for multiple files.
 - Review proposed changes before applying.
+- Review and run allowlisted Laravel, JavaScript/Vite, Go, and Python setup commands one at a time.
 - Automatic pre-change backups in `.ravbro-backups/`.
 - Safe path validation to prevent `..` traversal and symlink escapes.
 
 ## Important safety notes
 - RavBro binds Next.js to `127.0.0.1` only. Do not expose this app to your LAN or the public internet as-is.
 - The API key stays on the local server and is never sent to browser JavaScript.
-- Gemini output is treated as an untrusted proposal. It cannot execute shell commands.
+- Model availability can depend on the API key's project, plan, and quota. Use **Test** beside the model selector to verify it with a small generation request; this test may incur a small API usage charge.
+- Gemini output is treated as untrusted. Terminal access is limited to approved Laravel, JavaScript/Vite, Go, and Python scaffolding commands; each command is shown and requires explicit confirmation. Arbitrary shell commands are not supported.
+- New project scaffolds are created in a named subfolder of the configured workspace. Existing workspace contents are preserved, and an existing project folder is never overwritten. Composer and npm may download packages and run their install scripts.
 - AI edits are previewed and require an explicit Apply action.
 - File deletion and rename are manual actions with confirmation.
 - Backups are created before AI edits and overwrites.
