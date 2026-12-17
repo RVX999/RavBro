@@ -56,6 +56,10 @@ const MAX_OUTPUT_LENGTH = 60_000;
 const VITE_TEMPLATES = new Set(["vanilla", "vanilla-ts", "react", "react-ts"]);
 const PROJECT_DIRECTORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const WORKSPACE_DIRECTORY_SEGMENT_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,62}[A-Za-z0-9_-])?$/;
+const COMPOSER_PACKAGE_PATTERN = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
+const NPM_PACKAGE_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
+const SIMPLE_PACKAGE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+const GO_MODULE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]*(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
 
 function isWorkspaceRelativeDirectory(value: string) {
   return (
@@ -69,6 +73,10 @@ function isWorkspaceRelativeDirectory(value: string) {
 
 function isClassName(value: string) {
   return /^[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*$/.test(value);
+}
+
+function containsOnlyPackages(values: string[], pattern: RegExp, maximum = 3) {
+  return values.length > 0 && values.length <= maximum && values.every((value) => pattern.test(value));
 }
 
 function validateArtisanCommand(args: string[]) {
@@ -137,6 +145,12 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
     args[0] === "require" &&
     args[1] === "laravel/breeze" &&
     args[2] === "--dev";
+  const isComposerRequire =
+    candidate.executable === "composer" &&
+    args[0] === "require" &&
+    containsOnlyPackages(args.slice(1).filter((argument) => argument !== "--dev"), COMPOSER_PACKAGE_PATTERN) &&
+    args.slice(1).filter((argument) => argument === "--dev").length <= 1 &&
+    args.slice(1).every((argument) => argument === "--dev" || COMPOSER_PACKAGE_PATTERN.test(argument));
   const isApprovedArtisan =
     candidate.executable === "php" &&
     (validateArtisanCommand(args) || validateArtisanDatabaseCommand(args));
@@ -162,6 +176,14 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
   const isNpmCi = candidate.executable === "npm" && args.length === 1 && args[0] === "ci";
   const isComposerInstall =
     candidate.executable === "composer" && args.length === 1 && args[0] === "install";
+  const packageFlags = ["--save-dev", "-D"];
+  const isNpmPackageAdd =
+    ["npm", "pnpm", "yarn", "bun"].includes(candidate.executable as string) &&
+    ["install", "i", "add"].includes(args[0]) &&
+    args.some((argument, index) => index > 0 && !packageFlags.includes(argument)) &&
+    args.slice(1).filter((argument) => !packageFlags.includes(argument)).every((argument) => NPM_PACKAGE_PATTERN.test(argument)) &&
+    args.slice(1).filter((argument) => !packageFlags.includes(argument)).length <= 3 &&
+    args.slice(1).filter((argument) => packageFlags.includes(argument)).length <= 1;
   const isPythonRequirementsInstall =
     ["python", "py"].includes(candidate.executable as string) &&
     args.length === 5 &&
@@ -170,17 +192,30 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
     args[2] === "install" &&
     args[3] === "-r" &&
     ["requirements.txt", "requirements-dev.txt"].includes(args[4]);
+  const isPythonPackageInstall =
+    ["python", "py"].includes(candidate.executable as string) &&
+    args.length === 4 &&
+    args[0] === "-m" &&
+    args[1] === "pip" &&
+    args[2] === "install" &&
+    SIMPLE_PACKAGE_PATTERN.test(args[3]);
   const isUvSync = candidate.executable === "uv" && args.length === 1 && args[0] === "sync";
+  const isUvAdd = candidate.executable === "uv" && args.length === 2 && args[0] === "add" && SIMPLE_PACKAGE_PATTERN.test(args[1]);
   const isPoetryInstall = candidate.executable === "poetry" && args.length === 1 && args[0] === "install";
-  const isPipenvInstall = candidate.executable === "pipenv" && args.length === 1 && args[0] === "install";
+  const isPoetryAdd = candidate.executable === "poetry" && args.length === 2 && args[0] === "add" && SIMPLE_PACKAGE_PATTERN.test(args[1]);
+  const isPipenvInstall = candidate.executable === "pipenv" && args.length >= 1 && args.length <= 4 && args[0] === "install" && args.slice(1).every((argument) => SIMPLE_PACKAGE_PATTERN.test(argument));
   const isGoDependencyInstall =
     candidate.executable === "go" &&
     args.length === 2 &&
     args[0] === "mod" &&
     ["download", "tidy"].includes(args[1]);
+  const isGoGet = candidate.executable === "go" && args.length === 2 && args[0] === "get" && GO_MODULE_PATTERN.test(args[1]);
   const isBundleInstall = candidate.executable === "bundle" && args.length === 1 && args[0] === "install";
+  const isBundleAdd = candidate.executable === "bundle" && args.length === 2 && args[0] === "add" && SIMPLE_PACKAGE_PATTERN.test(args[1]);
   const isCargoFetch = candidate.executable === "cargo" && args.length === 1 && args[0] === "fetch";
+  const isCargoAdd = candidate.executable === "cargo" && args.length === 2 && args[0] === "add" && SIMPLE_PACKAGE_PATTERN.test(args[1]);
   const isDotnetRestore = candidate.executable === "dotnet" && args.length === 1 && args[0] === "restore";
+  const isDotnetAddPackage = candidate.executable === "dotnet" && args.length === 3 && args[0] === "add" && args[1] === "package" && SIMPLE_PACKAGE_PATTERN.test(args[2]);
   const isMavenDependencyResolve =
     candidate.executable === "mvn" && args.length === 1 && args[0] === "dependency:resolve";
   const isGradleDependencyReport =
@@ -208,19 +243,28 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
     !isCreateProject &&
     !isInstallBreeze &&
     !isApprovedArtisan &&
+    !isComposerRequire &&
     !isNpmInit &&
     !isViteScaffold &&
     !isNpmInstall &&
     !isNpmCi &&
+    !isNpmPackageAdd &&
     !isComposerInstall &&
     !isPythonRequirementsInstall &&
+    !isPythonPackageInstall &&
     !isUvSync &&
+    !isUvAdd &&
     !isPoetryInstall &&
+    !isPoetryAdd &&
     !isPipenvInstall &&
     !isGoDependencyInstall &&
+    !isGoGet &&
     !isBundleInstall &&
+    !isBundleAdd &&
     !isCargoFetch &&
+    !isCargoAdd &&
     !isDotnetRestore &&
+    !isDotnetAddPackage &&
     !isMavenDependencyResolve &&
     !isGradleDependencyReport &&
     !isGoModuleInit &&
@@ -289,11 +333,14 @@ async function ensureCommandPreconditions(command: WorkspaceCommand, root: strin
     return workingDirectory;
   }
 
-  if (command.executable === "composer" && command.args[0] === "install") {
+  if (
+    command.executable === "composer" &&
+    ["install", "require"].includes(command.args[0])
+  ) {
     await requireEntry("composer.json");
     return workingDirectory;
   }
-  if (command.executable === "composer" || command.args[1] === "breeze:install") {
+  if (command.executable === "php" && command.args[1] === "breeze:install") {
     await requireEntry("composer.json");
     await requireEntry("artisan");
     return workingDirectory;
@@ -311,7 +358,10 @@ async function ensureCommandPreconditions(command: WorkspaceCommand, root: strin
     );
     return workingDirectory;
   }
-  if (command.executable === "npm" && command.args[0] === "install") {
+  if (
+    command.executable === "npm" &&
+    ["install", "i", "add"].includes(command.args[0])
+  ) {
     await requireEntry("package.json");
     return workingDirectory;
   }
@@ -323,12 +373,15 @@ async function ensureCommandPreconditions(command: WorkspaceCommand, root: strin
     );
     return workingDirectory;
   }
-  if (["pnpm", "yarn", "bun"].includes(command.executable) && command.args[0] === "install") {
+  if (
+    ["pnpm", "yarn", "bun"].includes(command.executable) &&
+    ["install", "add"].includes(command.args[0])
+  ) {
     await requireEntry("package.json");
     return workingDirectory;
   }
   if ((command.executable === "python" || command.executable === "py") && command.args[1] === "pip") {
-    await requireEntry(command.args[4]);
+    if (command.args[3] === "-r") await requireEntry(command.args[4]);
     return workingDirectory;
   }
   if (command.executable === "uv" || command.executable === "poetry") {

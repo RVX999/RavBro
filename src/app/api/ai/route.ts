@@ -288,11 +288,17 @@ When the user asks to scaffold, generate files, or run required setup, you may p
 - php artisan make:model|make:controller|make:migration|make:request|make:middleware|make:factory|make:seeder|make:policy|make:command|make:job|make:event|make:listener|make:notification|make:resource|make:rule|make:cast|make:enum|make:exception|make:channel|make:mail|make:test NAME [supported generator flags]
 - php artisan migrate, php artisan migrate --seed, php artisan db:seed, php artisan migrate:status
 - composer install (requires composer.json)
+- composer require vendor/package [--dev] (up to 3 package names; requires composer.json)
 - npm install or npm ci, pnpm install, yarn install, bun install (requires package.json)
+- npm install package or npm i package; pnpm add package; yarn add package; bun add package (up to 3 package names, optional --save-dev or -D; requires package.json)
 - python -m pip install -r requirements.txt|requirements-dev.txt or py -m pip install -r requirements.txt|requirements-dev.txt
+- python -m pip install package or py -m pip install package
 - uv sync or poetry install (requires pyproject.toml); pipenv install (requires Pipfile)
+- uv add package, poetry add package, pipenv install package
 - go mod download or go mod tidy (requires go.mod)
+- go get module/path[@version] (requires go.mod)
 - bundle install (Gemfile), cargo fetch (Cargo.toml), dotnet restore (.sln/.csproj), mvn dependency:resolve (pom.xml), gradle dependencies (build.gradle/build.gradle.kts)
+- bundle add gem, cargo add crate, dotnet add package package
 - npm init -y (set cwd to a folder created with mkdir)
 - npm create vite@latest PROJECT_DIR -- --template vanilla|vanilla-ts|react|react-ts
 - npm install (set cwd to a folder containing package.json)
