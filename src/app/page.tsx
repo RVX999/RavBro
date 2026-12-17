@@ -212,6 +212,12 @@ export default function Home() {
       fileTab.path === activePath ? { ...fileTab, savedContent: nextSavedContent } : fileTab,
     ));
   };
+  const resolveEditPath = (editPath: string) =>
+    currentDirectory === "." ||
+    editPath === currentDirectory ||
+    editPath.startsWith(`${currentDirectory}/`)
+      ? editPath
+      : `${currentDirectory}/${editPath}`;
 
   useEffect(() => {
     try {
@@ -507,11 +513,13 @@ export default function Home() {
         const saveResponse = await fetch("/api/apply", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ edits: data.edits }),
+          body: JSON.stringify({ edits: data.edits, workspaceDirectory: currentDirectory }),
         });
         const saveData = await saveResponse.json();
         if (!saveResponse.ok) throw new Error(saveData.error || "Could not save AI changes.");
-        const savedEdits = new Map((data.edits as Edit[]).map((edit) => [edit.path, edit.content]));
+        const savedEdits = new Map(
+          (data.edits as Edit[]).map((edit) => [resolveEditPath(edit.path), edit.content]),
+        );
         setFileTabs((tabs) => tabs.map((fileTab) => {
           const savedEdit = savedEdits.get(fileTab.path);
           return savedEdit === undefined
@@ -520,7 +528,7 @@ export default function Home() {
         }));
         setEdits([]);
         await refresh();
-        assistantMessage += `\n\n${saveData.applied} file(s) saved automatically. Existing files were backed up.`;
+        assistantMessage += `\n\n${saveData.applied} file(s) saved automatically to ${saveData.appliedPaths.join(", ")}. Existing files were backed up.`;
       }
       setChat((messages) => trimChatMessages([
         ...messages,
@@ -678,13 +686,13 @@ export default function Home() {
       const response = await fetch("/api/apply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ edits }),
+        body: JSON.stringify({ edits, workspaceDirectory: currentDirectory }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       setEdits([]);
       await refresh();
-      const appliedEdits = new Map(edits.map((edit) => [edit.path, edit.content]));
+      const appliedEdits = new Map(edits.map((edit) => [resolveEditPath(edit.path), edit.content]));
       setFileTabs((tabs) => tabs.map((fileTab) => {
         const savedEdit = appliedEdits.get(fileTab.path);
         return savedEdit === undefined
@@ -1223,15 +1231,16 @@ export default function Home() {
                   <button
                     className="rounded border border-[#3a5274] bg-[#253b5a] px-2 py-[5px] text-[9px]"
                     onClick={() => {
+                      const editPath = resolveEditPath(edit.path);
                       setFileTabs((tabs) => {
-                        const existing = tabs.some((fileTab) => fileTab.path === edit.path);
+                        const existing = tabs.some((fileTab) => fileTab.path === editPath);
                         return existing
-                          ? tabs.map((fileTab) => fileTab.path === edit.path
+                          ? tabs.map((fileTab) => fileTab.path === editPath
                             ? { ...fileTab, content: edit.content, savedContent: "" }
                             : fileTab)
-                          : [...tabs, { path: edit.path, content: edit.content, savedContent: "" }];
+                          : [...tabs, { path: editPath, content: edit.content, savedContent: "" }];
                       });
-                      setActivePath(edit.path);
+                      setActivePath(editPath);
                       setTab("assistant");
                     }}
                   >

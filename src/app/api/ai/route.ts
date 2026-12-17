@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { jsonrepair } from "jsonrepair";
 import { geminiClient, GEMINI_MODEL, normalizeModelName } from "@/lib/gemini";
 import {
   listTree,
@@ -156,18 +157,44 @@ function escapeInvalidJsonStringCharacters(json: string) {
 }
 
 function parseModelResponse(raw: string) {
-  const json = extractJsonObject(raw);
+  const text = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "");
+  const candidates = [text];
   try {
-    return JSON.parse(json);
-  } catch (originalError) {
+    const extracted = extractJsonObject(text);
+    if (extracted !== text) candidates.push(extracted);
+  } catch {
+    // Let jsonrepair handle incomplete or malformed JSON boundaries.
+  }
+
+  let lastError: unknown;
+  for (const candidate of candidates) {
     try {
-      return JSON.parse(escapeInvalidJsonStringCharacters(json));
-    } catch {
-      throw new Error(
-        `Gemini returned invalid JSON: ${originalError instanceof Error ? originalError.message : "Unable to parse response."}`,
-      );
+      return JSON.parse(candidate);
+    } catch (error) {
+      lastError = error;
+    }
+    try {
+      return JSON.parse(escapeInvalidJsonStringCharacters(candidate));
+    } catch (error) {
+      lastError = error;
+    }
+    try {
+      return JSON.parse(jsonrepair(escapeInvalidJsonStringCharacters(candidate)));
+    } catch (error) {
+      lastError = error;
+    }
+    try {
+      return JSON.parse(jsonrepair(candidate));
+    } catch (error) {
+      lastError = error;
     }
   }
+  throw new Error(
+    `Gemini returned invalid JSON: ${lastError instanceof Error ? lastError.message : "Unable to repair response."}`,
+  );
 }
 
 function normalizeConversationHistory(value: unknown) {
@@ -251,7 +278,7 @@ Never propose paths beginning with /, containing .., or outside the workspace.
 Do not invent project details. Preserve existing conventions. Do not delete files.
 For Laravel requests, inspect the workspace structure and the Laravel-specific files provided in context. Follow the installed Laravel version and existing Inertia React conventions. Honor user-specified paths such as app/Http/Controllers/, app/Models/, app/Http/Middleware/, database/migrations/, and database/seeders/. A missing model, controller, migration, seeder, route, or page is not insufficient context: create the necessary files in the project's expected directories and connect them to the existing application. If a users migration or related table already exists, extend/reuse it instead of creating duplicates. For requested migrations and seeders, include their registration/wiring where the project requires it. Do not omit requested requirements just because related feature files do not exist yet.
 For every other project, identify its stack and version from its manifests and workspace structure before editing. For Node.js, inspect package.json, lockfiles, scripts, tsconfig/jsconfig, and the existing app structure; preserve Next.js App Router versus Pages Router, or the existing Express/Vite/Nest conventions. For Python, inspect pyproject.toml, requirements.txt, manage.py, and existing Django/FastAPI/Flask package structure. For Go, inspect go.mod and follow the existing cmd/, internal/, pkg/, router, and test conventions. Apply the same approach to other detected stacks: use their existing manifest, entrypoints, routing, data/schema, tests, and UI conventions rather than imposing Laravel paths. A missing required file is a reason to create and wire it into the detected framework, not to stop.
-For any requested change, map all required files against the workspace tree. Create missing source, config, schema/migration, test, or UI files as complete edits and connect them to existing entrypoints. Do not assume a file exists just because a framework normally has one, and do not omit a required file because it was not in the sampled contents.
+For any requested change, map all required files against the workspace tree. Return edit paths relative to the selected project directory by default (for example app/Http/Controllers/LetterController.php). If reusing an existing file path shown in workspace context that already includes the selected-directory prefix, returning that exact workspace-relative path is also valid. Create missing source, config, schema/migration, test, or UI files as complete edits and connect them to existing entrypoints. Do not assume a file exists just because a framework normally has one, and do not omit a required file because it was not in the sampled contents.
 For letter-management requests, implement the full requested flow: persist letter type and year-aware sequential numbers safely, render the requested number formats consistently, and replace the exact {no_surat} token in uploaded document templates. Reuse an existing document-processing dependency if present; if none exists, explain the supported format and add the smallest appropriate dependency/configuration rather than claiming the task is impossible. Preserve uploaded originals when producing a numbered output.
 When the user asks to scaffold, generate files, or run required setup, you may propose up to 6 commands, but only use these exact allowlisted command forms:
 - mkdir PROJECT_DIR (create one new folder directly inside the workspace)
