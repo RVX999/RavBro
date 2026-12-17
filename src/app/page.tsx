@@ -1,7 +1,8 @@
 "use client";
 
 import Editor from "@monaco-editor/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import CreateFileModal from "./CreateFileModal";
 import {
   AlertCircle,
   Bot,
@@ -129,10 +130,6 @@ function Tree({
   );
 }
 
-function promptForPath(label: string) {
-  return window.prompt(label);
-}
-
 export default function Home() {
   const [tree, setTree] = useState<NodeItem[]>([]);
   const [root, setRoot] = useState("");
@@ -150,8 +147,14 @@ export default function Home() {
   const [status, setStatus] = useState("Connecting to local workspace…");
   const [error, setError] = useState("");
   const [edits, setEdits] = useState<Edit[]>([]);
+  const [createFileOpen, setCreateFileOpen] = useState(false);
+  const [createFileBusy, setCreateFileBusy] = useState(false);
+  const [createFileError, setCreateFileError] = useState("");
   const [commands, setCommands] = useState<CommandProposal[]>([]);
   const [commandRunning, setCommandRunning] = useState<number | null>(null);
+  const [allowAllCommands, setAllowAllCommands] = useState(false);
+  const commandAbortController = useRef<AbortController | null>(null);
+  const autoRunAttempted = useRef(new Set<number>());
   const [commandResults, setCommandResults] = useState<
     Record<number, { ok: boolean; output: string }>
   >({});
@@ -222,6 +225,10 @@ export default function Home() {
     if (selectedModel) window.localStorage.setItem("ravbro.geminiModel", selectedModel);
   }, [selectedModel]);
 
+  useEffect(() => {
+    setAllowAllCommands(window.sessionStorage.getItem("ravbro.allowAllCommands") === "true");
+  }, []);
+
   const testSelectedModel = async () => {
     if (!selectedModel || modelTesting) return;
     setModelTesting(true);
@@ -280,9 +287,9 @@ export default function Home() {
     }
   };
 
-  const createFile = async () => {
-    const path = promptForPath("New file path (relative to workspace):");
-    if (!path) return;
+  const createFile = async (path: string) => {
+    setCreateFileBusy(true);
+    setCreateFileError("");
     try {
       const response = await fetch("/api/file", {
         method: "POST",
@@ -292,14 +299,22 @@ export default function Home() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       await refresh();
+      setCreateFileOpen(false);
       await openFile({
         name: path.split("/").pop() || path,
         path,
         type: "file",
       });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Create failed");
+      setCreateFileError(caught instanceof Error ? caught.message : "Create failed");
+    } finally {
+      setCreateFileBusy(false);
     }
+  };
+
+  const openCreateFileModal = () => {
+    setCreateFileError("");
+    setCreateFileOpen(true);
   };
 
   const deleteFile = async () => {
@@ -360,6 +375,7 @@ export default function Home() {
         setTab("changes");
       }
       if (data.commands?.length) {
+        autoRunAttempted.current.clear();
         setCommands(data.commands);
         setCommandResults({});
         setProposalMessage(data.message);
@@ -381,16 +397,20 @@ export default function Home() {
     if (commandRunning !== null || loading) return;
     const commandText = [command.executable, ...command.args].join(" ");
     if (
+      !allowAllCommands &&
       !window.confirm(
         `Run this approved generator command?\n\nFolder: ${command.cwd === "." ? "workspace root" : command.cwd}\nCommand: ${commandText}\n\n${command.purpose}`,
       )
     )
       return;
 
+    const abortController = new AbortController();
+  autoRunAttempted.current.add(index);
+    commandAbortController.current = abortController;
     setCommandRunning(index);
     setCommandResults((results) => {
       const next = { ...results };
-      delete next[index];
+      next[index] = { ok: false, output: "" };
       return next;
     });
     try {
@@ -398,32 +418,93 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ command }),
+        signal: abortController.signal,
       });
-      const data = await response.json();
       if (!response.ok) {
-        const detail = [data.error, data.output].filter(Boolean).join("\n\n");
-        throw new Error(detail || "Terminal command failed.");
+        const data = await response.json();
+        throw new Error(data.error || "Terminal command failed.");
       }
-      setCommandResults((results) => ({
-        ...results,
-        [index]: {
-          ok: true,
-          output: data.output || "Command completed without output.",
-        },
-      }));
-      await refresh();
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("Terminal progress stream is unavailable.");
+      const decoder = new TextDecoder();
+      let buffered = "";
+      let output = "";
+      let commandSucceeded = false;
+      while (true) {
+        const { value, done } = await reader.read();
+        buffered += decoder.decode(value, { stream: !done });
+        const lines = buffered.split("\n");
+        buffered = lines.pop() || "";
+        for (const line of lines) {
+          if (!line) continue;
+          const event = JSON.parse(line);
+          if (event.type === "progress" || event.type === "output") {
+            output = (output + event.output).slice(-60_000);
+            setCommandResults((results) => ({
+              ...results,
+              [index]: { ok: false, output },
+            }));
+          } else if (event.type === "error") {
+            throw new Error(event.error || "Terminal command failed.");
+          } else if (event.type === "done") {
+            if (event.cancelled) {
+              output += "\nCommand cancelled by user.";
+            } else if (event.exitCode !== 0) {
+              throw new Error(`Command exited with code ${event.exitCode}.`);
+            } else {
+              commandSucceeded = true;
+              if (!output.trim()) output = "Command completed without output.";
+            }
+            setCommandResults((results) => ({
+              ...results,
+              [index]: { ok: commandSucceeded, output },
+            }));
+          }
+        }
+        if (done) break;
+      }
+      if (commandSucceeded) await refresh();
     } catch (caught) {
+      const cancelled = caught instanceof DOMException && caught.name === "AbortError";
       setCommandResults((results) => ({
         ...results,
         [index]: {
           ok: false,
-          output: caught instanceof Error ? caught.message : "Terminal command failed.",
+          output: cancelled
+            ? `${results[index]?.output || `$ ${commandText}\n`}\nCommand cancelled by user.`
+            : `${results[index]?.output || ""}${caught instanceof Error ? `\n${caught.message}` : "\nTerminal command failed."}`,
         },
       }));
     } finally {
+      commandAbortController.current = null;
       setCommandRunning(null);
     }
   };
+
+  const toggleAllowAllCommands = () => {
+    const enabled = !allowAllCommands;
+    window.sessionStorage.setItem("ravbro.allowAllCommands", String(enabled));
+    setAllowAllCommands(enabled);
+  };
+
+  const cancelCommand = () => commandAbortController.current?.abort();
+
+  useEffect(() => {
+    if (!allowAllCommands || loading || commandRunning !== null) return;
+    const nextIndex = commands.findIndex((_, index) => {
+      const earlierCommandsSucceeded = commands
+        .slice(0, index)
+        .every((_, previousIndex) => commandResults[previousIndex]?.ok);
+      return (
+        earlierCommandsSucceeded &&
+        !commandResults[index]?.ok &&
+        !autoRunAttempted.current.has(index)
+      );
+    });
+    if (nextIndex < 0) return;
+    autoRunAttempted.current.add(nextIndex);
+    void runCommand(commands[nextIndex], nextIndex);
+  }, [allowAllCommands, commandRunning, commandResults, commands, loading]);
 
   const apply = async () => {
     if (
@@ -467,6 +548,7 @@ export default function Home() {
   };
 
   const discard = () => {
+    autoRunAttempted.current.clear();
     setEdits([]);
     setCommands([]);
     setCommandResults({});
@@ -567,7 +649,7 @@ export default function Home() {
               <button
                 className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white"
                 title="New file"
-                onClick={createFile}
+                onClick={openCreateFileModal}
               >
                 <FilePlus2 size={15} />
               </button>
@@ -696,7 +778,7 @@ export default function Home() {
                   </small>
                   <button
                     className="mt-1 rounded border border-[#3b5c89] bg-[#263e60] px-3 py-[6px] text-[10px]"
-                    onClick={createFile}
+                    onClick={openCreateFileModal}
                   >
                     New File
                   </button>
@@ -965,13 +1047,25 @@ export default function Home() {
                   <div className="mb-2 flex items-center gap-[6px] text-[10px] font-semibold text-[#cbd9f0]">
                     <Terminal size={14} className="text-[#8daaff]" />
                     Terminal generator commands
+                    <button
+                      aria-pressed={allowAllCommands}
+                      className={`ml-auto flex items-center gap-[5px] rounded border px-2 py-[5px] text-[9px] ${
+                        allowAllCommands
+                          ? "border-[#a8663b] bg-[#392619] text-[#ffd0a6]"
+                          : "border-[#3b5277] bg-[#202f48] text-[#cbd9f0] hover:bg-[#293d5d]"
+                      }`}
+                      onClick={toggleAllowAllCommands}
+                      title="Automatically run queued and future approved commands in this browser tab"
+                    >
+                      <ShieldCheck size={12} />
+                      {allowAllCommands ? "Allow all: on" : "Allow all"}
+                    </button>
                   </div>
                   <p className="mb-2 rounded-md border border-[#5b4828] bg-[#302819] p-2 text-[9px] leading-relaxed text-[#e2c98e]">
-                    Only approved project generators are supported. Each command
-                    requires its own confirmation and runs in the configured workspace.
-                    npm install may run package lifecycle scripts. Generated files are
-                    not automatically backed up; dismissing a proposal cannot undo a
-                    command that has already completed.
+                    Commands remain limited to approved project generators and run in
+                    the configured workspace. Allow all automatically runs queued and
+                    future approved commands in this browser tab. npm install may run
+                    package lifecycle scripts. Generated files are not backed up.
                   </p>
                   {commands.map((command, index) => {
                     const result = commandResults[index];
@@ -1025,6 +1119,14 @@ export default function Home() {
                                 ? "Retry command"
                                 : "Review & run"}
                         </button>
+                          {commandRunning === index && (
+                            <button
+                              className="mt-2 ml-2 inline-flex items-center gap-[5px] rounded border border-[#74434a] bg-[#382126] px-2 py-[5px] text-[9px] text-[#ffc3c8] hover:bg-[#4a2930]"
+                              onClick={cancelCommand}
+                            >
+                              <X size={12} /> Cancel
+                            </button>
+                          )}
                         {result && (
                           <pre
                             className={`mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border p-2 font-mono text-[9px] leading-relaxed ${
@@ -1113,6 +1215,13 @@ export default function Home() {
           <span>RavBro v1.0</span>
         </div>
       </footer>
+      <CreateFileModal
+        busy={createFileBusy}
+        error={createFileError}
+        onClose={() => setCreateFileOpen(false)}
+        onSubmit={(path) => void createFile(path)}
+        open={createFileOpen}
+      />
     </main>
   );
 }

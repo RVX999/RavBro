@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { runWorkspaceCommand, validateWorkspaceCommand } from "@/lib/terminal";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
 
 export async function POST(request: Request) {
   try {
@@ -13,20 +12,59 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     const command = validateWorkspaceCommand(body?.command);
-    const result = await runWorkspaceCommand(command);
-    if (result.timedOut) {
-      return NextResponse.json(
-        { error: "Command exceeded the 5-minute time limit.", ...result },
-        { status: 408 },
-      );
-    }
-    if (result.exitCode !== 0) {
-      return NextResponse.json(
-        { error: `Command exited with code ${result.exitCode}.`, ...result },
-        { status: 422 },
-      );
-    }
-    return NextResponse.json({ ok: true, ...result });
+    const abortController = new AbortController();
+    const abortOnDisconnect = () => abortController.abort();
+    request.signal.addEventListener("abort", abortOnDisconnect, { once: true });
+    const encoder = new TextEncoder();
+    let streamClosed = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (event: Record<string, unknown>) => {
+          if (streamClosed) return;
+          try {
+            controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+          } catch {
+            streamClosed = true;
+            abortController.abort();
+            request.signal.removeEventListener("abort", abortOnDisconnect);
+          }
+        };
+        const close = () => {
+          request.signal.removeEventListener("abort", abortOnDisconnect);
+          if (streamClosed) return;
+          streamClosed = true;
+          controller.close();
+        };
+
+        send({ type: "progress", output: `$ ${command.executable} ${command.args.join(" ")}\n` });
+        void runWorkspaceCommand(command, {
+          signal: abortController.signal,
+          onOutput: (output) => send({ type: "output", output }),
+        })
+          .then((result) => {
+            send({ type: "done", ...result });
+          })
+          .catch((error: unknown) => {
+            send({
+              type: "error",
+              error: error instanceof Error ? error.message : "Terminal command failed.",
+            });
+          })
+          .finally(close);
+      },
+      cancel() {
+        streamClosed = true;
+        request.signal.removeEventListener("abort", abortOnDisconnect);
+        abortController.abort();
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Terminal command failed." },

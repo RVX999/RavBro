@@ -50,7 +50,6 @@ const GENERATOR_OPTIONS = new Set([
   "-s",
 ]);
 const MAX_OUTPUT_LENGTH = 60_000;
-const COMMAND_TIMEOUT_MS = 5 * 60 * 1000;
 const VITE_TEMPLATES = new Set(["vanilla", "vanilla-ts", "react", "react-ts"]);
 const PROJECT_DIRECTORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -254,41 +253,50 @@ async function ensureCommandPreconditions(command: WorkspaceCommand, root: strin
   return workingDirectory;
 }
 
-export async function runWorkspaceCommand(command: WorkspaceCommand) {
+export async function runWorkspaceCommand(
+  command: WorkspaceCommand,
+  options: { signal?: AbortSignal; onOutput?: (output: string) => void } = {},
+) {
   const root = workspaceRoot();
   const rootStat = await fs.stat(root);
   if (!rootStat.isDirectory()) throw new Error("Workspace path is not a directory.");
   const workingDirectory = await ensureCommandPreconditions(command, root);
+  if (options.signal?.aborted) {
+    return { exitCode: 1, output: "", cancelled: true };
+  }
 
   if (command.executable === "mkdir") {
+    const output = `Created folder ${command.args[0]} in the workspace.`;
     await fs.mkdir(path.join(root, command.args[0]));
+    options.onOutput?.(output);
     return {
       exitCode: 0,
-      output: `Created folder ${command.args[0]} in the workspace.`,
-      timedOut: false,
+      output,
+      cancelled: false,
     };
   }
 
-  return new Promise<{ exitCode: number; output: string; timedOut: boolean }>(
+  return new Promise<{ exitCode: number; output: string; cancelled: boolean }>(
     (resolve, reject) => {
       let output = "";
-      let timedOut = false;
+      let cancelled = false;
       let completed = false;
-      let timeout: ReturnType<typeof setTimeout>;
       let killTimeout: ReturnType<typeof setTimeout> | undefined;
 
-      const finish = (result: { exitCode: number; output: string; timedOut: boolean }) => {
+      const finish = (result: { exitCode: number; output: string; cancelled: boolean }) => {
         if (completed) return;
         completed = true;
-        clearTimeout(timeout);
         if (killTimeout) clearTimeout(killTimeout);
+        options.signal?.removeEventListener("abort", cancel);
         resolve(result);
       };
       const appendOutput = (chunk: Buffer) => {
-        output += chunk.toString("utf8");
+        const text = chunk.toString("utf8");
+        output += text;
         if (output.length > MAX_OUTPUT_LENGTH) {
           output = output.slice(-MAX_OUTPUT_LENGTH);
         }
+        options.onOutput?.(text);
       };
 
       let child;
@@ -297,6 +305,7 @@ export async function runWorkspaceCommand(command: WorkspaceCommand) {
           cwd: workingDirectory,
           env: { ...process.env, COMPOSER_NO_INTERACTION: "1" },
           shell: process.platform === "win32",
+          detached: process.platform !== "win32",
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
         });
@@ -311,12 +320,40 @@ export async function runWorkspaceCommand(command: WorkspaceCommand) {
         return;
       }
 
+      const cancel = () => {
+        if (completed) return;
+        cancelled = true;
+        if (process.platform === "win32" && child.pid) {
+          const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+          killer.once("error", () => child.kill());
+        } else if (child.pid) {
+          try {
+            process.kill(-child.pid, "SIGTERM");
+            killTimeout = setTimeout(() => {
+              try {
+                process.kill(-child.pid!, "SIGKILL");
+              } catch {
+                child.kill("SIGKILL");
+              }
+            }, 2_000);
+          } catch {
+            child.kill("SIGTERM");
+          }
+        } else {
+          child.kill("SIGTERM");
+        }
+      };
+
       child.stdout.on("data", appendOutput);
       child.stderr.on("data", appendOutput);
       child.once("error", (error) => {
         if (completed) return;
         completed = true;
-        clearTimeout(timeout);
+        if (killTimeout) clearTimeout(killTimeout);
+        options.signal?.removeEventListener("abort", cancel);
         reject(
           new Error(
             `Could not start ${command.executable}: ${error.message}. Check that it is installed and available on PATH.`,
@@ -324,16 +361,10 @@ export async function runWorkspaceCommand(command: WorkspaceCommand) {
         );
       });
       child.once("close", (code) => {
-        finish({ exitCode: code ?? 1, output, timedOut });
+        finish({ exitCode: code ?? 1, output, cancelled });
       });
-      timeout = setTimeout(() => {
-        timedOut = true;
-        child.kill();
-        killTimeout = setTimeout(
-          () => finish({ exitCode: 1, output, timedOut: true }),
-          5_000,
-        );
-      }, COMMAND_TIMEOUT_MS);
+      options.signal?.addEventListener("abort", cancel, { once: true });
+      if (options.signal?.aborted) cancel();
     },
   );
 }
