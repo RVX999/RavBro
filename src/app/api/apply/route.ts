@@ -4,7 +4,7 @@ export const runtime = "nodejs";
 export async function POST(req: Request) {
   try {
     const { edits } = await req.json();
-    if (!Array.isArray(edits) || edits.length > 12) throw new Error("Invalid edit list.");
+    if (!Array.isArray(edits) || edits.length > 24) throw new Error("Invalid edit list.");
     for (const edit of edits) {
       if (!edit || typeof edit.path !== "string" || typeof edit.content !== "string") throw new Error("Invalid edit.");
       await writeTextFile(edit.path, edit.content);

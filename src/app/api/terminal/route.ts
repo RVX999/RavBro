@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { runWorkspaceCommand, validateWorkspaceCommand } from "@/lib/terminal";
+import { validateWorkspaceDirectory } from "@/lib/workspace";
 
 export const runtime = "nodejs";
 
@@ -11,7 +12,15 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    const command = validateWorkspaceCommand(body?.command);
+    const workspaceDirectory = await validateWorkspaceDirectory(body?.workspaceDirectory ?? ".");
+    const proposedCommand = validateWorkspaceCommand(body?.command);
+    const commandDirectory =
+      workspaceDirectory === "."
+        ? proposedCommand.cwd
+        : proposedCommand.cwd === "."
+          ? workspaceDirectory
+          : `${workspaceDirectory}/${proposedCommand.cwd}`;
+    const command = validateWorkspaceCommand({ ...proposedCommand, cwd: commandDirectory });
     const abortController = new AbortController();
     const abortOnDisconnect = () => abortController.abort();
     request.signal.addEventListener("abort", abortOnDisconnect, { once: true });
@@ -36,7 +45,10 @@ export async function POST(request: Request) {
           controller.close();
         };
 
-        send({ type: "progress", output: `$ ${command.executable} ${command.args.join(" ")}\n` });
+        send({
+          type: "progress",
+          output: `[${command.cwd}] $ ${command.executable} ${command.args.join(" ")}\n`,
+        });
         void runWorkspaceCommand(command, {
           signal: abortController.signal,
           onOutput: (output) => send({ type: "output", output }),

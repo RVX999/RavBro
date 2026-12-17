@@ -3,8 +3,10 @@
 import Editor from "@monaco-editor/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import CreateFileModal from "./CreateFileModal";
+import ChangeDirectoryModal from "./ChangeDirectoryModal";
 import {
   AlertCircle,
+  ArrowUp,
   Bot,
   Check,
   ChevronDown,
@@ -37,15 +39,45 @@ type NodeItem = {
   type: "file" | "directory";
   children?: NodeItem[];
 };
+type OpenFileTab = { path: string; content: string; savedContent: string };
 type Edit = { path: string; content: string };
 type CommandProposal = {
-  executable: "composer" | "php" | "npm" | "go" | "python" | "py" | "mkdir";
+  executable:
+    | "composer" | "php" | "npm" | "pnpm" | "yarn" | "bun" | "go"
+    | "python" | "py" | "uv" | "poetry" | "pipenv" | "bundle"
+    | "cargo" | "dotnet" | "mvn" | "gradle" | "mkdir";
   args: string[];
   cwd: string;
   purpose: string;
 };
 type ChatMessage = { role: "user" | "assistant"; text: string };
 type GeminiModel = { name: string; displayName: string; description?: string };
+
+const CHAT_HISTORY_KEY = "ravbro.chatHistory";
+const MAX_CHAT_TURNS = 15;
+const MAX_CHAT_MESSAGE_LENGTH = 12_000;
+const INITIAL_CHAT_MESSAGE: ChatMessage = {
+  role: "assistant",
+  text: "Hi! I'm RavBro, your local AI coding partner. Open a file and tell me what you want to build, fix, or understand.",
+};
+
+function trimConversationHistory(messages: ChatMessage[]) {
+  const turns: ChatMessage[][] = [];
+  for (const message of messages) {
+    const trimmedMessage = {
+      ...message,
+      text: message.text.slice(0, MAX_CHAT_MESSAGE_LENGTH),
+    };
+    if (message.role === "user") turns.push([trimmedMessage]);
+    else if (turns.length) turns[turns.length - 1].push(trimmedMessage);
+  }
+  return turns.slice(-MAX_CHAT_TURNS).flat();
+}
+
+function trimChatMessages(messages: ChatMessage[]) {
+  const greeting = messages[0]?.text === INITIAL_CHAT_MESSAGE.text ? [messages[0]] : [];
+  return [...greeting, ...trimConversationHistory(messages.slice(greeting.length))];
+}
 
 function languageFor(path: string) {
   const ext = path.split(".").pop()?.toLowerCase();
@@ -133,15 +165,15 @@ function Tree({
 export default function Home() {
   const [tree, setTree] = useState<NodeItem[]>([]);
   const [root, setRoot] = useState("");
+  const [currentDirectory, setCurrentDirectory] = useState(".");
+  const currentDirectoryRef = useRef(".");
+  const [directoryModalOpen, setDirectoryModalOpen] = useState(false);
+  const [directoryBusy, setDirectoryBusy] = useState(false);
+  const [directoryError, setDirectoryError] = useState("");
+  const [fileTabs, setFileTabs] = useState<OpenFileTab[]>([]);
   const [activePath, setActivePath] = useState("");
-  const [content, setContent] = useState("");
-  const [savedContent, setSavedContent] = useState("");
-  const [chat, setChat] = useState<ChatMessage[]>([
-    {
-      role: "assistant",
-      text: "Hi! I'm RavBro, your local AI coding partner. Open a file and tell me what you want to build, fix, or understand.",
-    },
-  ]);
+  const [chat, setChat] = useState<ChatMessage[]>([INITIAL_CHAT_MESSAGE]);
+  const [chatHistoryLoaded, setChatHistoryLoaded] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState("Connecting to local workspace…");
@@ -166,25 +198,93 @@ export default function Home() {
   const [modelTesting, setModelTesting] = useState(false);
   const [modelNotice, setModelNotice] = useState("");
   const [modelTestPassed, setModelTestPassed] = useState<boolean | null>(null);
+  const activeTab = fileTabs.find((fileTab) => fileTab.path === activePath);
+  const content = activeTab?.content ?? "";
+  const savedContent = activeTab?.savedContent ?? "";
   const dirty = content !== savedContent;
+  const setContent = (nextContent: string) => {
+    setFileTabs((tabs) => tabs.map((fileTab) =>
+      fileTab.path === activePath ? { ...fileTab, content: nextContent } : fileTab,
+    ));
+  };
+  const setSavedContent = (nextSavedContent: string) => {
+    setFileTabs((tabs) => tabs.map((fileTab) =>
+      fileTab.path === activePath ? { ...fileTab, savedContent: nextSavedContent } : fileTab,
+    ));
+  };
 
-  const refresh = useCallback(async () => {
+  useEffect(() => {
     try {
-      const response = await fetch("/api/workspace");
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error);
-      setTree(data.tree);
-      setRoot(data.root);
-      setStatus("Local workspace connected");
-      setError("");
-    } catch (caught) {
-      setStatus("Workspace not configured");
-      setError(caught instanceof Error ? caught.message : "Connection failed");
+      const saved = window.localStorage.getItem(CHAT_HISTORY_KEY);
+      if (saved) {
+        const parsed: unknown = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const history = parsed.flatMap((message): ChatMessage[] =>
+            message &&
+            typeof message === "object" &&
+            ((message as ChatMessage).role === "user" || (message as ChatMessage).role === "assistant") &&
+            typeof (message as ChatMessage).text === "string"
+              ? [{
+                  role: (message as ChatMessage).role,
+                  text: (message as ChatMessage).text,
+                }]
+              : [],
+          );
+          setChat([INITIAL_CHAT_MESSAGE, ...trimConversationHistory(history)]);
+        }
+      }
+    } catch {
+      try {
+        window.localStorage.removeItem(CHAT_HISTORY_KEY);
+      } catch {
+        // Storage can be disabled by the browser or privacy settings.
+      }
+    } finally {
+      setChatHistoryLoaded(true);
     }
   }, []);
 
   useEffect(() => {
-    void refresh();
+    if (!chatHistoryLoaded) return;
+    try {
+      window.localStorage.setItem(
+        CHAT_HISTORY_KEY,
+        JSON.stringify(trimConversationHistory(chat)),
+      );
+    } catch {
+      setError("Could not save chat history in this browser.");
+    }
+  }, [chat, chatHistoryLoaded]);
+
+  const refresh = useCallback(async (directory = currentDirectoryRef.current) => {
+    try {
+      const response = await fetch(`/api/workspace?directory=${encodeURIComponent(directory)}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      currentDirectoryRef.current = data.directory;
+      setCurrentDirectory(data.directory);
+      window.sessionStorage.setItem("ravbro.currentDirectory", data.directory);
+      setTree(data.tree);
+      setRoot(data.root);
+      setStatus("Local workspace connected");
+      setError("");
+      return null;
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : "Connection failed";
+      setStatus("Workspace not configured");
+      setError(message);
+      return message;
+    }
+  }, []);
+
+  useEffect(() => {
+    const savedDirectory = window.sessionStorage.getItem("ravbro.currentDirectory") || ".";
+    void refresh(savedDirectory).then((message) => {
+      if (message && savedDirectory !== ".") {
+        window.sessionStorage.removeItem("ravbro.currentDirectory");
+        void refresh(".");
+      }
+    });
   }, [refresh]);
 
   const loadModels = useCallback(async () => {
@@ -254,15 +354,41 @@ export default function Home() {
     }
   };
 
+  const removeFileTab = (path: string) => {
+    const closedIndex = fileTabs.findIndex((fileTab) => fileTab.path === path);
+    const remainingTabs = fileTabs.filter((fileTab) => fileTab.path !== path);
+    setFileTabs(remainingTabs);
+    if (activePath === path) {
+      setActivePath(remainingTabs[closedIndex]?.path ?? remainingTabs[closedIndex - 1]?.path ?? "");
+    }
+  };
+
+  const closeFileTab = (path: string) => {
+    const fileTab = fileTabs.find((tabItem) => tabItem.path === path);
+    if (
+      fileTab &&
+      fileTab.content !== fileTab.savedContent &&
+      !window.confirm(`Discard unsaved changes in ${path}?`)
+    ) return;
+    removeFileTab(path);
+  };
+
   const openFile = async (node: NodeItem) => {
-    if (dirty && !window.confirm("Discard unsaved changes in the current file?")) return;
+    if (node.path === activePath) return;
+    const existingTab = fileTabs.find((fileTab) => fileTab.path === node.path);
+    if (existingTab) {
+      setActivePath(node.path);
+      return;
+    }
     try {
       const response = await fetch(`/api/file?path=${encodeURIComponent(node.path)}`);
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
+      setFileTabs((tabs) => tabs.some((fileTab) => fileTab.path === node.path)
+        ? tabs
+        : [...tabs, { path: node.path, content: data.content, savedContent: data.content }],
+      );
       setActivePath(node.path);
-      setContent(data.content);
-      setSavedContent(data.content);
       setError("");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not open file");
@@ -290,19 +416,20 @@ export default function Home() {
   const createFile = async (path: string) => {
     setCreateFileBusy(true);
     setCreateFileError("");
+    const workspacePath = currentDirectory === "." ? path : `${currentDirectory}/${path}`;
     try {
       const response = await fetch("/api/file", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path, content: "" }),
+        body: JSON.stringify({ path: workspacePath, content: "" }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       await refresh();
       setCreateFileOpen(false);
       await openFile({
-        name: path.split("/").pop() || path,
-        path,
+        name: workspacePath.split("/").pop() || workspacePath,
+        path: workspacePath,
         type: "file",
       });
     } catch (caught) {
@@ -315,6 +442,16 @@ export default function Home() {
   const openCreateFileModal = () => {
     setCreateFileError("");
     setCreateFileOpen(true);
+  };
+
+  const changeDirectory = async (directory: string) => {
+    if (directoryBusy) return;
+    setDirectoryBusy(true);
+    setDirectoryError("");
+    const message = await refresh(directory);
+    if (message) setDirectoryError(message);
+    else setDirectoryModalOpen(false);
+    setDirectoryBusy(false);
   };
 
   const deleteFile = async () => {
@@ -331,9 +468,7 @@ export default function Home() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
-      setActivePath("");
-      setContent("");
-      setSavedContent("");
+      removeFileTab(activePath);
       await refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Delete failed");
@@ -348,7 +483,7 @@ export default function Home() {
     }
     const userText = prompt.trim();
     setPrompt("");
-    setChat((messages) => [...messages, { role: "user", text: userText }]);
+    setChat((messages) => trimChatMessages([...messages, { role: "user", text: userText }]));
     setLoading(true);
     setError("");
     try {
@@ -359,20 +494,40 @@ export default function Home() {
           prompt: userText,
           activePath,
           activeContent: content,
+          workspaceDirectory: currentDirectory,
+          conversationHistory: trimConversationHistory(chat),
           mode: "agent",
           model: selectedModel,
         }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
-      setChat((messages) => [
-        ...messages,
-        { role: "assistant", text: data.message },
-      ]);
+      let assistantMessage = data.message;
       if (data.edits?.length) {
-        setEdits(data.edits);
+        const saveResponse = await fetch("/api/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ edits: data.edits }),
+        });
+        const saveData = await saveResponse.json();
+        if (!saveResponse.ok) throw new Error(saveData.error || "Could not save AI changes.");
+        const savedEdits = new Map((data.edits as Edit[]).map((edit) => [edit.path, edit.content]));
+        setFileTabs((tabs) => tabs.map((fileTab) => {
+          const savedEdit = savedEdits.get(fileTab.path);
+          return savedEdit === undefined
+            ? fileTab
+            : { ...fileTab, content: savedEdit, savedContent: savedEdit };
+        }));
+        setEdits([]);
+        await refresh();
+        assistantMessage += `\n\n${saveData.applied} file(s) saved automatically. Existing files were backed up.`;
+      }
+      setChat((messages) => trimChatMessages([
+        ...messages,
+        { role: "assistant", text: assistantMessage },
+      ]));
+      if (data.edits?.length) {
         setProposalMessage(data.message);
-        setTab("changes");
       }
       if (data.commands?.length) {
         autoRunAttempted.current.clear();
@@ -384,10 +539,10 @@ export default function Home() {
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "AI request failed";
       setError(message);
-      setChat((messages) => [
+      setChat((messages) => trimChatMessages([
         ...messages,
         { role: "assistant", text: `I couldn't complete that request: ${message}` },
-      ]);
+      ]));
     } finally {
       setLoading(false);
     }
@@ -396,10 +551,14 @@ export default function Home() {
   const runCommand = async (command: CommandProposal, index: number) => {
     if (commandRunning !== null || loading) return;
     const commandText = [command.executable, ...command.args].join(" ");
+    const commandDirectory = [
+      currentDirectory === "." ? "" : currentDirectory,
+      command.cwd === "." ? "" : command.cwd,
+    ].filter(Boolean).join("/") || "workspace root";
     if (
       !allowAllCommands &&
       !window.confirm(
-        `Run this approved generator command?\n\nFolder: ${command.cwd === "." ? "workspace root" : command.cwd}\nCommand: ${commandText}\n\n${command.purpose}`,
+        `Run this approved terminal command?\n\nFolder: ${commandDirectory}\nCommand: ${commandText}\n\n${command.purpose}`,
       )
     )
       return;
@@ -417,7 +576,7 @@ export default function Home() {
       const response = await fetch("/api/terminal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ command }),
+        body: JSON.stringify({ command, workspaceDirectory: currentDirectory }),
         signal: abortController.signal,
       });
       if (!response.ok) {
@@ -525,20 +684,20 @@ export default function Home() {
       if (!response.ok) throw new Error(data.error);
       setEdits([]);
       await refresh();
-      if (activePath) {
-        const current = edits.find((edit) => edit.path === activePath);
-        if (current) {
-          setContent(current.content);
-          setSavedContent(current.content);
-        }
-      }
-      setChat((messages) => [
+      const appliedEdits = new Map(edits.map((edit) => [edit.path, edit.content]));
+      setFileTabs((tabs) => tabs.map((fileTab) => {
+        const savedEdit = appliedEdits.get(fileTab.path);
+        return savedEdit === undefined
+          ? fileTab
+          : { ...fileTab, content: savedEdit, savedContent: savedEdit };
+      }));
+      setChat((messages) => trimChatMessages([
         ...messages,
         {
           role: "assistant",
           text: `Applied ${data.applied} file change(s). Backups are stored in .ravbro-backups.`,
         },
-      ]);
+      ]));
       setTab("assistant");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Apply failed");
@@ -558,6 +717,9 @@ export default function Home() {
   const workspaceName = root
     ? root.split(/[\\/]/).filter(Boolean).slice(-1)[0]
     : "WORKSPACE";
+  const parentDirectory = currentDirectory.includes("/")
+    ? currentDirectory.slice(0, currentDirectory.lastIndexOf("/")) || "."
+    : ".";
   const pendingCommandCount = commands.filter(
     (_, index) => !commandResults[index]?.ok,
   ).length;
@@ -597,7 +759,7 @@ export default function Home() {
           <button
             className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white"
             title="Refresh workspace"
-            onClick={refresh}
+            onClick={() => void refresh()}
           >
             <RefreshCw size={16} />
           </button>
@@ -647,6 +809,26 @@ export default function Home() {
             <span>EXPLORER</span>
             <div className="flex gap-[3px]">
               <button
+                aria-label="Change current directory"
+                className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white"
+                title="Change current directory"
+                onClick={() => {
+                  setDirectoryError("");
+                  setDirectoryModalOpen(true);
+                }}
+              >
+                <FolderOpen size={14} />
+              </button>
+              <button
+                aria-label="Go to parent directory"
+                className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                disabled={currentDirectory === "." || directoryBusy}
+                title="Go to parent directory"
+                onClick={() => void changeDirectory(parentDirectory)}
+              >
+                <ArrowUp size={14} />
+              </button>
+              <button
                 className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white"
                 title="New file"
                 onClick={openCreateFileModal}
@@ -656,7 +838,7 @@ export default function Home() {
               <button
                 className="rounded p-[5px] text-[#8998ad] hover:bg-[#263247] hover:text-white"
                 title="Refresh"
-                onClick={refresh}
+                onClick={() => void refresh()}
               >
                 <RefreshCw size={14} />
               </button>
@@ -664,7 +846,9 @@ export default function Home() {
           </div>
           <div className="flex items-center gap-[6px] border-y border-[#202b3c] px-3 py-[9px] text-[10px] font-bold text-[#aab7c9]">
             <ChevronDown size={13} />
-            <span className="truncate">{workspaceName}</span>
+            <span className="truncate">
+              {currentDirectory === "." ? workspaceName : `${workspaceName}/${currentDirectory}`}
+            </span>
           </div>
           <div className="min-h-0 flex-1 overflow-auto py-[5px]">
             {tree.length ? (
@@ -689,37 +873,44 @@ export default function Home() {
 
         <section className="relative flex min-h-0 min-w-0 flex-1">
           <div className="absolute inset-x-0 top-0 z-10 flex h-9 items-center justify-between border-b border-[#253044] bg-[#111925]">
-            {activePath ? (
-              <div className="flex h-9 items-center gap-2 border-r border-[#253044] bg-[#172233] px-[13px] text-[11px] text-[#d1dbea]">
-                <File className="text-[#80aaff]" size={14} />
-                <span className="max-w-[200px] truncate">
-                  {activePath.split("/").pop()}
-                </span>
-                {dirty && (
-                  <i className="h-[6px] w-[6px] rounded-full bg-[#e4b75a]" />
-                )}
-                <button
-                  className="flex p-[2px] text-[#8291a7]"
-                  title="Close file"
-                  onClick={() => {
-                    if (
-                      dirty &&
-                      !window.confirm("Discard unsaved changes in the current file?")
-                    )
-                      return;
-                    setActivePath("");
-                    setContent("");
-                    setSavedContent("");
-                  }}
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            ) : (
-              <div className="flex h-9 items-center gap-2 px-[13px] text-[11px] text-[#91a0b4]">
-                <Code2 size={14} /> Welcome
-              </div>
-            )}
+            <div aria-label="Open files" className="flex min-w-0 flex-1 items-stretch overflow-x-auto" role="tablist">
+              {fileTabs.length ? fileTabs.map((fileTab) => {
+                const selected = fileTab.path === activePath;
+                const tabDirty = fileTab.content !== fileTab.savedContent;
+                return (
+                  <div
+                    className={`group flex h-9 shrink-0 items-center border-r border-[#253044] ${selected ? "bg-[#172233]" : "bg-[#101722] hover:bg-[#151f2d]"}`}
+                    key={fileTab.path}
+                  >
+                    <button
+                      aria-selected={selected}
+                      className={`flex h-full max-w-[190px] items-center gap-2 px-3 text-[10px] ${selected ? "text-[#d1dbea]" : "text-[#8291a7]"}`}
+                      onClick={() => setActivePath(fileTab.path)}
+                      role="tab"
+                      title={fileTab.path}
+                      type="button"
+                    >
+                      <File className="shrink-0 text-[#80aaff]" size={13} />
+                      <span className="truncate">{fileTab.path.split("/").pop()}</span>
+                      {tabDirty && <i aria-label="Unsaved changes" className="h-[6px] w-[6px] shrink-0 rounded-full bg-[#e4b75a]" />}
+                    </button>
+                    <button
+                      aria-label={`Close ${fileTab.path}`}
+                      className="mr-1 rounded p-[3px] text-[#718096] hover:bg-[#303d50] hover:text-white"
+                      onClick={() => closeFileTab(fileTab.path)}
+                      title={`Close ${fileTab.path}`}
+                      type="button"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              }) : (
+                <div className="flex h-9 items-center gap-2 px-[13px] text-[11px] text-[#91a0b4]">
+                  <Code2 size={14} /> Welcome
+                </div>
+              )}
+            </div>
             <div className="flex items-center gap-[7px] pr-[9px]">
               <button
                 className="flex items-center gap-[5px] rounded px-[5px] py-[5px] text-[10px] text-[#8998ad] hover:bg-[#263247] hover:text-white disabled:opacity-40"
@@ -740,7 +931,7 @@ export default function Home() {
           </div>
 
           {activePath ? (
-            <div className="min-h-0 flex-1 pt-9">
+            <div aria-label={activePath} className="min-h-0 flex-1 pt-9" role="tabpanel">
               <Editor
                 height="100%"
                 theme="vs-dark"
@@ -1032,9 +1223,15 @@ export default function Home() {
                   <button
                     className="rounded border border-[#3a5274] bg-[#253b5a] px-2 py-[5px] text-[9px]"
                     onClick={() => {
+                      setFileTabs((tabs) => {
+                        const existing = tabs.some((fileTab) => fileTab.path === edit.path);
+                        return existing
+                          ? tabs.map((fileTab) => fileTab.path === edit.path
+                            ? { ...fileTab, content: edit.content, savedContent: "" }
+                            : fileTab)
+                          : [...tabs, { path: edit.path, content: edit.content, savedContent: "" }];
+                      });
                       setActivePath(edit.path);
-                      setContent(edit.content);
-                      setSavedContent("");
                       setTab("assistant");
                     }}
                   >
@@ -1046,7 +1243,7 @@ export default function Home() {
                 <section className="mt-4">
                   <div className="mb-2 flex items-center gap-[6px] text-[10px] font-semibold text-[#cbd9f0]">
                     <Terminal size={14} className="text-[#8daaff]" />
-                    Terminal generator commands
+                    Terminal commands
                     <button
                       aria-pressed={allowAllCommands}
                       className={`ml-auto flex items-center gap-[5px] rounded border px-2 py-[5px] text-[9px] ${
@@ -1062,10 +1259,13 @@ export default function Home() {
                     </button>
                   </div>
                   <p className="mb-2 rounded-md border border-[#5b4828] bg-[#302819] p-2 text-[9px] leading-relaxed text-[#e2c98e]">
-                    Commands remain limited to approved project generators and run in
-                    the configured workspace. Allow all automatically runs queued and
-                    future approved commands in this browser tab. npm install may run
-                    package lifecycle scripts. Generated files are not backed up.
+                    Commands remain limited to the approved list and run in the
+                    configured workspace. Migrations and seeders can change the
+                    configured database. Allow all runs queued and future commands
+                    without confirmation in this browser tab. npm install may run
+                    dependency installers may run lifecycle or build scripts, which can
+                    execute project code. Allow all skips each confirmation. Generated
+                    files are not backed up.
                   </p>
                   {commands.map((command, index) => {
                     const result = commandResults[index];
@@ -1093,7 +1293,10 @@ export default function Home() {
                         <div className="mb-1 flex items-center gap-1 text-[9px] text-[#8292a8]">
                           <span>Folder:</span>
                           <code className="font-mono text-[#cbd9f0]">
-                            {command.cwd === "." ? "workspace root" : command.cwd}
+                            {[
+                              currentDirectory === "." ? "" : currentDirectory,
+                              command.cwd === "." ? "" : command.cwd,
+                            ].filter(Boolean).join("/") || "workspace root"}
                           </code>
                         </div>
                         <code className="block overflow-x-auto whitespace-pre rounded bg-[#0d141f] p-2 font-mono text-[10px] text-[#b8d2ff]">
@@ -1221,6 +1424,14 @@ export default function Home() {
         onClose={() => setCreateFileOpen(false)}
         onSubmit={(path) => void createFile(path)}
         open={createFileOpen}
+      />
+      <ChangeDirectoryModal
+        busy={directoryBusy}
+        currentDirectory={currentDirectory}
+        error={directoryError}
+        onClose={() => setDirectoryModalOpen(false)}
+        onSubmit={(directory) => void changeDirectory(directory)}
+        open={directoryModalOpen}
       />
     </main>
   );

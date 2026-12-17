@@ -88,7 +88,7 @@ export default function CreateFileModal({
               Create a file
             </h2>
             <p className="mb-0 mt-1 text-[10px] leading-relaxed text-[#8e9db2]" id="create-file-description">
-              Enter a path relative to the workspace root.
+              Enter a path relative to the current directory.
             </p>
           </div>
           <button
@@ -124,7 +124,7 @@ export default function CreateFileModal({
               </p>
             ) : (
               <p className="mb-0 mt-2 text-[9px] text-[#718199]">
-                Folders in the path will be created when needed.
+                Folders in the path will be created inside the current directory.
               </p>
             )}
           </div>

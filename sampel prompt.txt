@@ -3,3 +3,23 @@ buat aplikasi pengelolaan surat bernama RavLetter dengan fitur sebagai berikut
 2. bisa langsung tempel nomor surat menggunakan templating ke surat yang diupload, jika didalam surat terdapat karakter {no_surat} maka akan diubah ke nomor surat yang di generate
 3. nomor surat di generate otomatis berdasarkan jenis surat dan tahun
 4. jenis surat ada dua, PK-01-01/{XXX}tahun untuk surat dinas, dan PK-01-02/{XXX}tahun untuk integrasi warga binaan (karakter XXX adalah nomor surat
+
+================
+buat perubahan agar bisa menjalankan fitur berikut
+2. bisa langsung tempel nomor surat menggunakan templating ke surat yang diupload, jika didalam surat terdapat karakter {no_surat} maka akan diubah ke nomor surat yang di generate
+3. nomor surat di generate otomatis berdasarkan jenis surat dan tahun
+4. jenis surat ada dua, PK-01-01/{XXX}tahun untuk surat dinas, dan PK-01-02/{XXX}tahun untuk integrasi warga binaan (karakter XXX adalah nomor surat
+
+buat juga migration dan seeders untuk tabel users, dan tabel-tabel lain yang diperlukan
+
+catatan : controller ada di app/Http/Controllers/
+model ada di app/Models/
+middleware ada di app/Http/Middleware/
+
+migration ada di database/migrations/
+seeders ada di database/seeders/
+
+aplikasi ini menggunakan laravel inertia dengan reactjs sebagai framework frontend nya, buat perubahan seperlunya
+
+===
+perbaiki app/Http/Controllers/LetterController.php agar bisa memproses file yang diupload dan mengganti karakter "{no_surat}" dengan nomor surat hasil pemrosesan, sebelum nantinya bisa didownload oleh user, gunakan phpoffice/phpword, catatan, library ini sudah terinstall, tidak perlu diinstall lagi, cukup import kan ke file tadi

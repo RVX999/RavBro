@@ -4,7 +4,10 @@ import path from "node:path";
 import { assertNoSymlinkEscape, workspaceRoot } from "@/lib/workspace";
 
 export type WorkspaceCommand = {
-  executable: "composer" | "php" | "npm" | "go" | "python" | "py" | "mkdir";
+  executable:
+    | "composer" | "php" | "npm" | "pnpm" | "yarn" | "bun" | "go"
+    | "python" | "py" | "uv" | "poetry" | "pipenv" | "bundle"
+    | "cargo" | "dotnet" | "mvn" | "gradle" | "mkdir";
   args: string[];
   cwd: string;
   purpose: string;
@@ -52,6 +55,17 @@ const GENERATOR_OPTIONS = new Set([
 const MAX_OUTPUT_LENGTH = 60_000;
 const VITE_TEMPLATES = new Set(["vanilla", "vanilla-ts", "react", "react-ts"]);
 const PROJECT_DIRECTORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const WORKSPACE_DIRECTORY_SEGMENT_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,62}[A-Za-z0-9_-])?$/;
+
+function isWorkspaceRelativeDirectory(value: string) {
+  return (
+    value === "." ||
+    (value.length <= 240 &&
+      value
+        .split("/")
+        .every((segment) => WORKSPACE_DIRECTORY_SEGMENT_PATTERN.test(segment)))
+  );
+}
 
 function isClassName(value: string) {
   return /^[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*$/.test(value);
@@ -72,16 +86,28 @@ function validateArtisanCommand(args: string[]) {
   return options.every((option) => GENERATOR_OPTIONS.has(option));
 }
 
+function validateArtisanDatabaseCommand(args: string[]) {
+  if (args[0] !== "artisan") return false;
+  return (
+    (args.length === 2 &&
+      ["migrate", "db:seed", "migrate:status"].includes(args[1])) ||
+    (args.length === 3 && args[1] === "migrate" && args[2] === "--seed")
+  );
+}
+
 export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
   if (!value || typeof value !== "object") throw new Error("Invalid terminal command.");
   const candidate = value as Record<string, unknown>;
   const cwd = candidate.cwd === undefined ? "." : candidate.cwd;
   if (
-    !["composer", "php", "npm", "go", "python", "py", "mkdir"].includes(
+    ![
+      "composer", "php", "npm", "pnpm", "yarn", "bun", "go", "python", "py",
+      "uv", "poetry", "pipenv", "bundle", "cargo", "dotnet", "mvn", "gradle", "mkdir",
+    ].includes(
       candidate.executable as string,
     ) ||
     typeof cwd !== "string" ||
-    (cwd !== "." && !PROJECT_DIRECTORY_PATTERN.test(cwd)) ||
+    !isWorkspaceRelativeDirectory(cwd) ||
     !Array.isArray(candidate.args) ||
     candidate.args.length > 12 ||
     !candidate.args.every(
@@ -101,7 +127,6 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
   const args = candidate.args as string[];
   const isCreateProject =
     candidate.executable === "composer" &&
-    cwd === "." &&
     args.length === 3 &&
     args[0] === "create-project" &&
     args[1] === "laravel/laravel" &&
@@ -113,7 +138,8 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
     args[1] === "laravel/breeze" &&
     args[2] === "--dev";
   const isApprovedArtisan =
-    candidate.executable === "php" && validateArtisanCommand(args);
+    candidate.executable === "php" &&
+    (validateArtisanCommand(args) || validateArtisanDatabaseCommand(args));
   const isNpmInit =
     candidate.executable === "npm" &&
     cwd !== "." &&
@@ -122,7 +148,6 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
     args[1] === "-y";
   const isViteScaffold =
     candidate.executable === "npm" &&
-    cwd === "." &&
     args.length === 6 &&
     args[0] === "create" &&
     args[1] === "vite@latest" &&
@@ -131,10 +156,35 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
     args[4] === "--template" &&
     VITE_TEMPLATES.has(args[5]);
   const isNpmInstall =
-    candidate.executable === "npm" &&
-    cwd !== "." &&
+    ["npm", "pnpm", "yarn", "bun"].includes(candidate.executable as string) &&
     args.length === 1 &&
     args[0] === "install";
+  const isNpmCi = candidate.executable === "npm" && args.length === 1 && args[0] === "ci";
+  const isComposerInstall =
+    candidate.executable === "composer" && args.length === 1 && args[0] === "install";
+  const isPythonRequirementsInstall =
+    ["python", "py"].includes(candidate.executable as string) &&
+    args.length === 5 &&
+    args[0] === "-m" &&
+    args[1] === "pip" &&
+    args[2] === "install" &&
+    args[3] === "-r" &&
+    ["requirements.txt", "requirements-dev.txt"].includes(args[4]);
+  const isUvSync = candidate.executable === "uv" && args.length === 1 && args[0] === "sync";
+  const isPoetryInstall = candidate.executable === "poetry" && args.length === 1 && args[0] === "install";
+  const isPipenvInstall = candidate.executable === "pipenv" && args.length === 1 && args[0] === "install";
+  const isGoDependencyInstall =
+    candidate.executable === "go" &&
+    args.length === 2 &&
+    args[0] === "mod" &&
+    ["download", "tidy"].includes(args[1]);
+  const isBundleInstall = candidate.executable === "bundle" && args.length === 1 && args[0] === "install";
+  const isCargoFetch = candidate.executable === "cargo" && args.length === 1 && args[0] === "fetch";
+  const isDotnetRestore = candidate.executable === "dotnet" && args.length === 1 && args[0] === "restore";
+  const isMavenDependencyResolve =
+    candidate.executable === "mvn" && args.length === 1 && args[0] === "dependency:resolve";
+  const isGradleDependencyReport =
+    candidate.executable === "gradle" && args.length === 1 && args[0] === "dependencies";
   const isGoModuleInit =
     candidate.executable === "go" &&
     cwd !== "." &&
@@ -151,7 +201,6 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
     args[2] === ".venv";
   const isMakeDirectory =
     candidate.executable === "mkdir" &&
-    cwd === "." &&
     args.length === 1 &&
     PROJECT_DIRECTORY_PATTERN.test(args[0]);
 
@@ -162,6 +211,18 @@ export function validateWorkspaceCommand(value: unknown): WorkspaceCommand {
     !isNpmInit &&
     !isViteScaffold &&
     !isNpmInstall &&
+    !isNpmCi &&
+    !isComposerInstall &&
+    !isPythonRequirementsInstall &&
+    !isUvSync &&
+    !isPoetryInstall &&
+    !isPipenvInstall &&
+    !isGoDependencyInstall &&
+    !isBundleInstall &&
+    !isCargoFetch &&
+    !isDotnetRestore &&
+    !isMavenDependencyResolve &&
+    !isGradleDependencyReport &&
     !isGoModuleInit &&
     !isPythonVirtualEnv &&
     !isMakeDirectory
@@ -191,6 +252,17 @@ async function ensureCommandPreconditions(command: WorkspaceCommand, root: strin
     await assertNoSymlinkEscape(target, root);
     await fs.access(target);
   };
+  const requireAnyEntry = async (names: string[], message: string) => {
+    for (const name of names) {
+      try {
+        await requireEntry(name);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    throw new Error(message);
+  };
   const requireMissingEntry = async (
     directory: string,
     name: string,
@@ -209,14 +281,18 @@ async function ensureCommandPreconditions(command: WorkspaceCommand, root: strin
     (command.executable === "composer" && command.args[0] === "create-project") ||
     (command.executable === "npm" && command.args[0] === "create")
   ) {
-    await requireMissingEntry(root, command.args[2], "A folder with this project name already exists in the workspace.");
+    await requireMissingEntry(workingDirectory, command.args[2], "A folder with this project name already exists in the current directory.");
     return workingDirectory;
   }
   if (command.executable === "mkdir") {
-    await requireMissingEntry(root, command.args[0], "A folder with this project name already exists in the workspace.");
+    await requireMissingEntry(workingDirectory, command.args[0], "A folder with this project name already exists in the current directory.");
     return workingDirectory;
   }
 
+  if (command.executable === "composer" && command.args[0] === "install") {
+    await requireEntry("composer.json");
+    return workingDirectory;
+  }
   if (command.executable === "composer" || command.args[1] === "breeze:install") {
     await requireEntry("composer.json");
     await requireEntry("artisan");
@@ -237,6 +313,63 @@ async function ensureCommandPreconditions(command: WorkspaceCommand, root: strin
   }
   if (command.executable === "npm" && command.args[0] === "install") {
     await requireEntry("package.json");
+    return workingDirectory;
+  }
+  if (command.executable === "npm" && command.args[0] === "ci") {
+    await requireEntry("package.json");
+    await requireAnyEntry(
+      ["package-lock.json", "npm-shrinkwrap.json"],
+      "npm ci requires package-lock.json or npm-shrinkwrap.json.",
+    );
+    return workingDirectory;
+  }
+  if (["pnpm", "yarn", "bun"].includes(command.executable) && command.args[0] === "install") {
+    await requireEntry("package.json");
+    return workingDirectory;
+  }
+  if ((command.executable === "python" || command.executable === "py") && command.args[1] === "pip") {
+    await requireEntry(command.args[4]);
+    return workingDirectory;
+  }
+  if (command.executable === "uv" || command.executable === "poetry") {
+    await requireEntry("pyproject.toml");
+    return workingDirectory;
+  }
+  if (command.executable === "pipenv") {
+    await requireEntry("Pipfile");
+    return workingDirectory;
+  }
+  if (command.executable === "go" && command.args[0] === "mod" && command.args[1] !== "init") {
+    await requireEntry("go.mod");
+    return workingDirectory;
+  }
+  if (command.executable === "bundle") {
+    await requireEntry("Gemfile");
+    return workingDirectory;
+  }
+  if (command.executable === "cargo") {
+    await requireEntry("Cargo.toml");
+    return workingDirectory;
+  }
+  if (command.executable === "dotnet") {
+    const projectFiles = (await fs.readdir(workingDirectory)).filter(
+      (name) => name.endsWith(".sln") || name.endsWith(".csproj"),
+    );
+    await requireAnyEntry(
+      projectFiles,
+      "dotnet restore requires a .sln or .csproj file in the selected directory.",
+    );
+    return workingDirectory;
+  }
+  if (command.executable === "mvn") {
+    await requireEntry("pom.xml");
+    return workingDirectory;
+  }
+  if (command.executable === "gradle") {
+    await requireAnyEntry(
+      ["build.gradle", "build.gradle.kts"],
+      "gradle dependencies requires build.gradle or build.gradle.kts.",
+    );
     return workingDirectory;
   }
   if (command.executable === "go") {
@@ -266,8 +399,8 @@ export async function runWorkspaceCommand(
   }
 
   if (command.executable === "mkdir") {
-    const output = `Created folder ${command.args[0]} in the workspace.`;
-    await fs.mkdir(path.join(root, command.args[0]));
+    const output = `Created folder ${command.args[0]} in ${command.cwd === "." ? "the workspace root" : command.cwd}.`;
+    await fs.mkdir(path.join(workingDirectory, command.args[0]));
     options.onOutput?.(output);
     return {
       exitCode: 0,

@@ -30,6 +30,28 @@ export function safePath(relativePath: string) {
   return { root, target, relative: clean };
 }
 
+export async function validateWorkspaceDirectory(value: unknown) {
+  if (typeof value !== "string") throw new Error("Invalid workspace directory.");
+  const input = value.trim().replace(/\\/g, "/");
+  if (input === "" || input === ".") return ".";
+  if (input.startsWith("/") || /^[A-Za-z]:/.test(input)) {
+    throw new Error("Directory must be relative to RAVBRO_WORKSPACE.");
+  }
+  const relative = input.replace(/\/+$/, "");
+  if (
+    !relative ||
+    relative.split("/").some((segment) => !segment || segment === "." || segment === "..")
+  ) {
+    throw new Error("Invalid workspace directory.");
+  }
+
+  const { root, target } = safePath(relative);
+  await assertNoSymlinkEscape(target, root);
+  const stat = await fs.stat(target);
+  if (!stat.isDirectory()) throw new Error("Selected workspace path is not a folder.");
+  return relative;
+}
+
 export async function assertNoSymlinkEscape(target: string, root: string) {
   let current = target;
   while (current !== root && current.startsWith(root + path.sep)) {
