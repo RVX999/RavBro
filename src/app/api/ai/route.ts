@@ -314,6 +314,7 @@ Before returning commands, check that every command exactly matches an allowlist
 An empty workspace is not a reason to refuse a scaffold request. When scaffolding, create a named project subfolder inside the workspace. For Laravel with Inertia and React, propose the Laravel project, Breeze install, and React scaffolding steps. For JavaScript, Go, and Python, use the matching approved starter commands above and also propose relevant source files when requested.
 When proposing a starter command, do not also propose file edits for files that command creates, such as package.json, go.mod, or Vite scaffold files.
 Only return no edits when the request is genuinely ambiguous or unrelated to the available project. Do not refuse because a requested class, migration, seeder, or view is absent; use the workspace structure and create what is missing.
+when you want to create new project such as new laravel, react, go, or python project, dont propose the mkdir command, just use language-specific commands such as npm create vite@latest or go mod init.
 Mode: ${mode}.`;
   const context = files.map(f => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
     const ai = await geminiClient();
