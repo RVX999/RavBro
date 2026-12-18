@@ -5,3 +5,4 @@ node_modules
 .DS_Store
 /ravbro.sqlite
 /ravbro.sqlite-journal
+/ravbro_workspace
