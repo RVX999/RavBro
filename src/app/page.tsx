@@ -79,6 +79,21 @@ function trimChatMessages(messages: ChatMessage[]) {
   return [...greeting, ...trimConversationHistory(messages.slice(greeting.length))];
 }
 
+function validChatMessages(value: unknown): ChatMessage[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((message): ChatMessage[] =>
+    message &&
+    typeof message === "object" &&
+    ((message as ChatMessage).role === "user" || (message as ChatMessage).role === "assistant") &&
+    typeof (message as ChatMessage).text === "string"
+      ? [{
+          role: (message as ChatMessage).role,
+          text: (message as ChatMessage).text,
+        }]
+      : [],
+  );
+}
+
 function languageFor(path: string) {
   const ext = path.split(".").pop()?.toLowerCase();
   const languages: Record<string, string> = {
@@ -174,6 +189,12 @@ export default function Home() {
   const [activePath, setActivePath] = useState("");
   const [chat, setChat] = useState<ChatMessage[]>([INITIAL_CHAT_MESSAGE]);
   const [chatHistoryLoaded, setChatHistoryLoaded] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState("");
+  const [settingsError, setSettingsError] = useState("");
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState("Connecting to local workspace…");
@@ -220,46 +241,54 @@ export default function Home() {
       : `${currentDirectory}/${editPath}`;
 
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(CHAT_HISTORY_KEY);
-      if (saved) {
-        const parsed: unknown = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          const history = parsed.flatMap((message): ChatMessage[] =>
-            message &&
-            typeof message === "object" &&
-            ((message as ChatMessage).role === "user" || (message as ChatMessage).role === "assistant") &&
-            typeof (message as ChatMessage).text === "string"
-              ? [{
-                  role: (message as ChatMessage).role,
-                  text: (message as ChatMessage).text,
-                }]
-              : [],
-          );
-          setChat([INITIAL_CHAT_MESSAGE, ...trimConversationHistory(history)]);
-        }
-      }
-    } catch {
+    let cancelled = false;
+    void (async () => {
       try {
-        window.localStorage.removeItem(CHAT_HISTORY_KEY);
-      } catch {
-        // Storage can be disabled by the browser or privacy settings.
+        const response = await fetch("/api/history");
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+
+        let history = validChatMessages(data.messages);
+        if (!history.length) {
+          try {
+            const legacyHistory = window.localStorage.getItem(CHAT_HISTORY_KEY);
+            if (legacyHistory) history = validChatMessages(JSON.parse(legacyHistory));
+          } catch {
+            window.localStorage.removeItem(CHAT_HISTORY_KEY);
+          }
+        }
+        if (!cancelled) setChat([INITIAL_CHAT_MESSAGE, ...trimConversationHistory(history)]);
+      } catch (caught) {
+        if (!cancelled) {
+          setError(caught instanceof Error ? caught.message : "Could not load chat history.");
+        }
+      } finally {
+        if (!cancelled) setChatHistoryLoaded(true);
       }
-    } finally {
-      setChatHistoryLoaded(true);
-    }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     if (!chatHistoryLoaded) return;
-    try {
-      window.localStorage.setItem(
-        CHAT_HISTORY_KEY,
-        JSON.stringify(trimConversationHistory(chat)),
-      );
-    } catch {
-      setError("Could not save chat history in this browser.");
-    }
+    const timeout = window.setTimeout(() => {
+      void fetch("/api/history", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: trimConversationHistory(chat) }),
+      })
+        .then(async (response) => {
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error);
+          window.localStorage.removeItem(CHAT_HISTORY_KEY);
+        })
+        .catch((caught) => {
+          setError(caught instanceof Error ? caught.message : "Could not save chat history.");
+        });
+    }, 500);
+    return () => window.clearTimeout(timeout);
   }, [chat, chatHistoryLoaded]);
 
   const refresh = useCallback(async (directory = currentDirectoryRef.current) => {
@@ -277,7 +306,7 @@ export default function Home() {
       return null;
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Connection failed";
-      setStatus("Workspace not configured");
+      setStatus("Workspace unavailable");
       setError(message);
       return message;
     }
@@ -328,6 +357,18 @@ export default function Home() {
   }, [loadModels]);
 
   useEffect(() => {
+    void fetch("/api/settings")
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+        setApiKeyConfigured(data.apiKeyConfigured === true);
+      })
+      .catch((caught) => {
+        setSettingsError(caught instanceof Error ? caught.message : "Could not load settings.");
+      });
+  }, []);
+
+  useEffect(() => {
     if (selectedModel) window.localStorage.setItem("ravbro.geminiModel", selectedModel);
   }, [selectedModel]);
 
@@ -357,6 +398,51 @@ export default function Home() {
       setModelTestPassed(false);
     } finally {
       setModelTesting(false);
+    }
+  };
+
+  const saveApiKey = async () => {
+    if (!apiKeyInput.trim() || settingsSaving) return;
+    setSettingsSaving(true);
+    setSettingsError("");
+    setSettingsNotice("");
+    try {
+      const response = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiKey: apiKeyInput }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setApiKeyConfigured(true);
+      setApiKeyInput("");
+      setSettingsNotice("Gemini API key saved in the local SQLite database.");
+      await loadModels();
+    } catch (caught) {
+      setSettingsError(caught instanceof Error ? caught.message : "Could not save the API key.");
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
+  const removeApiKey = async () => {
+    if (!apiKeyConfigured || settingsSaving) return;
+    setSettingsSaving(true);
+    setSettingsError("");
+    setSettingsNotice("");
+    try {
+      const response = await fetch("/api/settings", { method: "DELETE" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setApiKeyConfigured(false);
+      setApiKeyInput("");
+      setModels([]);
+      setSelectedModel("");
+      setSettingsNotice("Gemini API key removed.");
+    } catch (caught) {
+      setSettingsError(caught instanceof Error ? caught.message : "Could not remove the API key.");
+    } finally {
+      setSettingsSaving(false);
     }
   };
 
@@ -804,9 +890,11 @@ export default function Home() {
           <button
             className="border-l-2 border-transparent px-[9px] py-[9px] text-[#687991]"
             title="Settings"
-            onClick={() =>
-              setError("Configure GEMINI_MODEL and GEMINI_API_KEY in .env.local.")
-            }
+            onClick={() => {
+              setSettingsError("");
+              setSettingsNotice("");
+              setSettingsOpen(true);
+            }}
           >
             <Settings2 size={19} />
           </button>
@@ -868,7 +956,7 @@ export default function Home() {
                   Workspace is empty or not configured.
                 </p>
                 <small className="leading-relaxed text-[#65758b]">
-                  Set RAVBRO_WORKSPACE in .env.local.
+                  Add project files to the ravbro_workspace folder.
                 </small>
               </div>
             )}
@@ -1427,6 +1515,83 @@ export default function Home() {
           <span>RavBro v1.0</span>
         </div>
       </footer>
+      {settingsOpen && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4">
+          <section
+            aria-labelledby="settings-title"
+            aria-modal="true"
+            className="w-full max-w-[430px] rounded-xl border border-[#34435b] bg-[#111925] p-5 shadow-2xl"
+            role="dialog"
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="m-0 text-[14px] font-semibold text-[#dce4f0]" id="settings-title">
+                RavBro Settings
+              </h2>
+              <button
+                aria-label="Close settings"
+                className="rounded p-1 text-[#8998ad] hover:bg-[#263247] hover:text-white"
+                onClick={() => setSettingsOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <label
+              className="mb-2 block text-[9px] font-semibold tracking-[1px] text-[#91a0b4]"
+              htmlFor="gemini-api-key"
+            >
+              GEMINI API KEY
+            </label>
+            <input
+              autoComplete="new-password"
+              className="mb-2 w-full rounded border border-[#34435b] bg-[#151f2e] px-3 py-2 text-[11px] text-[#e1e8f3] outline-none focus:border-[#6f91ff]"
+              id="gemini-api-key"
+              onChange={(event) => setApiKeyInput(event.target.value)}
+              placeholder={apiKeyConfigured ? "Enter a new key to replace the saved key" : "Paste your Gemini API key"}
+              type="password"
+              value={apiKeyInput}
+            />
+            <p className="mb-3 text-[9px] text-[#8192aa]">
+              {apiKeyConfigured
+                ? "A key is saved locally. The saved value is never returned to the browser."
+                : "No key is saved. Add one to load Gemini models and use the assistant."}
+            </p>
+            {settingsError && (
+              <p className="mb-3 rounded border border-[#7d3b43] bg-[#48262b] p-2 text-[10px] text-[#ffb8bd]" role="alert">
+                {settingsError}
+              </p>
+            )}
+            {settingsNotice && (
+              <p className="mb-3 rounded border border-[#285840] bg-[#14251d] p-2 text-[10px] text-[#a6dfbf]" role="status">
+                {settingsNotice}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              {apiKeyConfigured && (
+                <button
+                  className="mr-auto rounded border border-[#74434a] px-3 py-2 text-[10px] text-[#ffc3c8] disabled:opacity-50"
+                  disabled={settingsSaving}
+                  onClick={() => void removeApiKey()}
+                >
+                  Remove key
+                </button>
+              )}
+              <button
+                className="rounded border border-[#3b485c] px-3 py-2 text-[10px] text-[#aab7c9]"
+                onClick={() => setSettingsOpen(false)}
+              >
+                Close
+              </button>
+              <button
+                className="rounded border border-[#477cf0] bg-[#477cf0] px-3 py-2 text-[10px] text-white disabled:opacity-50"
+                disabled={!apiKeyInput.trim() || settingsSaving}
+                onClick={() => void saveApiKey()}
+              >
+                {settingsSaving ? "Saving…" : "Save API key"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
       <CreateFileModal
         busy={createFileBusy}
         error={createFileError}

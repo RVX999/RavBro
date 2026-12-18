@@ -14,9 +14,7 @@ export type WorkspaceNode = {
 export class UnsupportedWorkspaceFileError extends Error {}
 
 export function workspaceRoot() {
-  const configured = process.env.RAVBRO_WORKSPACE?.trim();
-  if (!configured) throw new Error("Workspace not configured. Set RAVBRO_WORKSPACE in .env.local.");
-  return path.resolve(configured);
+  return path.resolve(process.cwd(), "ravbro_workspace");
 }
 
 export function safePath(relativePath: string) {
@@ -35,7 +33,7 @@ export async function validateWorkspaceDirectory(value: unknown) {
   const input = value.trim().replace(/\\/g, "/");
   if (input === "" || input === ".") return ".";
   if (input.startsWith("/") || /^[A-Za-z]:/.test(input)) {
-    throw new Error("Directory must be relative to RAVBRO_WORKSPACE.");
+    throw new Error("Directory must be relative to the RavBro workspace.");
   }
   const relative = input.replace(/\/+$/, "");
   if (

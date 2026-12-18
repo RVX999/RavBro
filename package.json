@@ -3,13 +3,19 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "postinstall": "prisma generate",
+    "db:deploy": "prisma migrate deploy",
+    "predev": "prisma migrate deploy",
     "dev": "next dev --hostname 127.0.0.1",
+    "prebuild": "prisma migrate deploy",
     "build": "next build",
+    "prestart": "prisma migrate deploy",
     "start": "next start --hostname 127.0.0.1"
   },
   "dependencies": {
     "@google/genai": "latest",
     "@monaco-editor/react": "^4.7.0",
+    "@prisma/client": "^6.19.0",
     "jsonrepair": "^3.15.0",
     "lucide-react": "^0.468.0",
     "next": "latest",
@@ -22,6 +28,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "postcss": "^8.5.6",
+    "prisma": "^6.19.0",
     "tailwindcss": "^4.1.11",
     "typescript": "^5.7.2"
   }

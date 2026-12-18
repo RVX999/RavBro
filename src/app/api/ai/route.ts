@@ -307,7 +307,7 @@ When the user asks to scaffold, generate files, or run required setup, you may p
 Represent commands as executable plus an args array, never a shell command string. For example:
 {"executable":"composer","args":["create-project","laravel/laravel","RavLetter"],"cwd":".","purpose":"Create the Laravel project in a new workspace folder"}
 Project folders must be a single safe folder name (letters, numbers, dot, underscore, or hyphen), not "." or "..". Use the project name from the user's request as a slug. The selected web-interface directory is the base working directory; use cwd "." for that directory and relative subpaths such as "RavLetter" for child directories. Never repeat the selected directory in cwd, use an absolute path, "..", or shell cd syntax. New project folders may be created inside a non-empty workspace, but never overwrite an existing folder.
-The current directory selected in the web interface is "${selectedDirectory}". Treat it as the base for every terminal command; cwd paths are relative to this selected directory. The server will resolve and verify the final path inside RAVBRO_WORKSPACE.
+The current directory selected in the web interface is "${selectedDirectory}". Treat it as the base for every terminal command; cwd paths are relative to this selected directory. The server will resolve and verify the final path inside ravbro_workspace.
 Supported flags for artisan generators are --api, --all, --factory, --migration, --pivot, --policy, --resource, --seed, -a, -c, -f, -m, -r, -s.
 Never propose any other executable, shell syntax, arbitrary scripts, database command, destructive migration command such as migrate:fresh or migrate:rollback, or command that starts a long-running server. The listed Artisan migration, seeding, and status commands are allowed and still require explicit user approval unless the user has enabled Allow all, which runs them automatically. Migration and seeder source files requested by the user must be created as ordinary file edits.
 Before returning commands, check that every command exactly matches an allowlisted form. If a needed setup command is not allowlisted, do not propose it; return the available source-file edits and explain the limitation in message.
@@ -316,7 +316,7 @@ When proposing a starter command, do not also propose file edits for files that 
 Only return no edits when the request is genuinely ambiguous or unrelated to the available project. Do not refuse because a requested class, migration, seeder, or view is absent; use the workspace structure and create what is missing.
 Mode: ${mode}.`;
   const context = files.map(f => `--- FILE: ${f.path} ---\n${f.content}`).join("\n\n");
-    const ai = geminiClient();
+    const ai = await geminiClient();
     const response = await ai.models.generateContent({
       model: selectedModel,
       contents: `${system}\n\nRECENT CONVERSATION (context only; the current request takes precedence):\n${recentConversation.map((message) => `${message.role === "user" ? "USER" : "RAVBRO"}: ${message.text}`).join("\n\n") || "(no previous messages)"}\n\nWORKSPACE STRUCTURE (selected directory: ${selectedDirectory}):\n${workspaceStructure}\n\nRELEVANT WORKSPACE FILES (prioritized sample):\n${context}\n\nACTIVE FILE: ${activePath || "none"}\nUSER REQUEST:\n${prompt}`,

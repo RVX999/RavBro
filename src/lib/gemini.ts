@@ -1,4 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
+import { prisma } from "@/lib/prisma";
 
 const API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -25,10 +26,15 @@ function supportsGenerateContent(
   );
 }
 
-function apiKey() {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error("Gemini API key is missing. Set GEMINI_API_KEY in .env.local.");
-  return key;
+async function apiKey() {
+  const setting = await prisma.appSetting.findUnique({
+    where: { key: "geminiApiKey" },
+    select: { value: true },
+  });
+  if (!setting?.value) {
+    throw new Error("Gemini API key is not configured. Add it in Settings.");
+  }
+  return setting.value;
 }
 
 export function normalizeModelName(value: unknown) {
@@ -50,7 +56,7 @@ async function googleError(response: Response) {
 }
 
 export async function listGeminiModels(): Promise<GeminiModel[]> {
-  const key = apiKey();
+  const key = await apiKey();
   const listedModels: unknown[] = [];
   const seenTokens = new Set<string>();
   let pageToken: string | undefined;
@@ -91,8 +97,9 @@ export async function listGeminiModels(): Promise<GeminiModel[]> {
 
 export async function testGeminiModel(value: unknown) {
   const model = normalizeModelName(value);
+  const key = await apiKey();
   const response = await fetch(
-    `${API_BASE_URL}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey())}`,
+    `${API_BASE_URL}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -107,8 +114,8 @@ export async function testGeminiModel(value: unknown) {
   return model;
 }
 
-export function geminiClient() {
-  return new GoogleGenAI({ apiKey: apiKey() });
+export async function geminiClient() {
+  return new GoogleGenAI({ apiKey: await apiKey() });
 }
 
 export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";

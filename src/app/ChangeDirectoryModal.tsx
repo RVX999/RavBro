@@ -89,7 +89,7 @@ export default function ChangeDirectoryModal({
               Change current directory
             </h2>
             <p className="mb-0 mt-1 text-[10px] leading-relaxed text-[#8e9db2]" id="change-directory-description">
-              Choose a folder relative to RAVBRO_WORKSPACE.
+              Choose a folder relative to ravbro_workspace.
             </p>
           </div>
           <button
